@@ -11,6 +11,9 @@ Notes for AI coding agents working on EndlessChrome. Read README.md first for wh
   `SUBFOLDER=/v/<id>/`. Keep it behind `guard()`; it skips only the CSRF header check, since the viewer posts its own requests.
 - `cdp-forward`: Python service mounted at `/custom-services.d/` in each container. It exposes Chromium's DevTools port
   (bound to 127.0.0.1 inside the container) on `0.0.0.0:9223`.
+- `tor/`: `install` (mounted at `/custom-cont-init.d/`, apt-installs Tor before Chromium starts) and `run` (a
+  `/custom-services.d/` service, SOCKS on 127.0.0.1:9050) for browser profiles with `tor: true`; `start()` then adds `TOR_FLAGS`
+  to `CHROME_CLI`. The setting applies at boot, so the dashboard restarts a running box when it is toggled.
 - `policies/`: Chromium managed policies mounted into every container (uBlock Origin Lite force-install).
 - `data/`: user data, gitignored. Never commit it, and never delete it in tests.
 

@@ -197,7 +197,7 @@ function card(p) {
       <img class="avatar" src="${iconUrl(p)}" alt="">
       <div class="who">
         <div class="name"></div>
-        <div class="status ${p.running ? "on" : ""}"><span class="dot"></span>${b ? "Working…" : p.running ? "Running" : "Stopped"} · ${{ os: "Full OS", android: "Android", windows: "Windows" }[p.kind] || "Browser"}${p.locked ? " · 🔒 Locked" : ""}</div>
+        <div class="status ${p.running ? "on" : ""}"><span class="dot"></span>${b ? "Working…" : p.running ? "Running" : "Stopped"} · ${{ os: "Full OS", android: "Android", windows: "Windows" }[p.kind] || "Browser"}${p.tor ? " · 🧅 Tor" : ""}${p.locked ? " · 🔒 Locked" : ""}</div>
       </div>
       <button class="gear" aria-label="Profile settings" aria-haspopup="menu" aria-expanded="${openMenu === p.id}">${ICONS.gear}</button>
     </div>
@@ -213,6 +213,7 @@ function card(p) {
       <button role="menuitem" data-a="${p.running ? "stop" : "start"}">${p.running ? ICONS.stop + "Stop" : ICONS.play + "Start"}</button>
       <button role="menuitem" data-a="edit">${ICONS.edit}Edit name, colour & icon</button>
       <button role="menuitem" data-a="clone">${ICONS.clone}Clone</button>
+      ${(p.kind || "browser") === "browser" ? `<button role="menuitem" data-a="tor">🧅 ${p.tor ? "Stop using Tor" : "Browse through Tor"}</button>` : ""}
       ${p.kind === "android" ? `<button role="menuitem" data-a="apk">${ICONS.apk}Install app (APK)…</button>` : ""}
       <button role="menuitem" data-a="share">${ICONS.eye}Copy watch link</button>
       ${localClient ? `<button role="menuitem" data-a="password">${ICONS.lock}${p.locked ? "Change box password" : "Set box password"}</button>` : ""}
@@ -262,6 +263,15 @@ async function act(p, a) {
     const link = `${location.origin}/p/${p.id}/?watch`;
     return navigator.clipboard.writeText(link).then(() => toast("Watch link copied: viewers see the screen live but can't control it"),
                                                     () => toast(link));
+  }
+  if (a === "tor") {  // Tor is set up when the box boots, so a running box restarts
+    busy.add(p.id); render();
+    try {
+      await api(`/api/profiles/${p.id}`, "PATCH", { tor: !p.tor });
+      if (p.running) { await api(`/api/profiles/${p.id}/stop`, "POST"); await api(`/api/profiles/${p.id}/start`, "POST"); }
+      toast(p.tor ? `${p.name} browses directly again` : `${p.name} now browses through Tor`);
+    } catch (e) { toast(e.message); }
+    busy.delete(p.id); return refresh();
   }
   if (a === "delete" && !confirm(`Delete "${p.name}" and everything in it (logins, downloads, documents)?`)) return render();
   busy.add(p.id); render();

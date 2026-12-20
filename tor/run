@@ -1,0 +1,4 @@
+#!/bin/bash
+# Mounted at /custom-services.d/ in Tor-enabled browser boxes; Chromium is pointed at this SOCKS port.
+# shortcut: guard state lives in the fresh container, so each boot picks new guards; persist DataDirectory if that matters.
+exec tor --SocksPort 127.0.0.1:9050 --DataDirectory /var/lib/tor --User debian-tor

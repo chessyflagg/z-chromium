@@ -88,6 +88,10 @@ def alloc_ports(n):
     return out
 
 
+# socks5:// makes Chromium resolve DNS through Tor too; WebRTC may not send UDP around the proxy (real-IP leak)
+TOR_FLAGS = " --proxy-server=socks5://127.0.0.1:9050 --force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+
+
 def image_of(p):
     return KINDS[p.get("kind", "browser")]
 
@@ -138,11 +142,16 @@ def start(pid):
         return docker(*args, image_of(p))
     args += ["--shm-size=1g", "-p", f"127.0.0.1:{pr['view']}:3000",
             "-v", f"{home}:/config", "-v", f"{SHARED}:/config/Shared",
-            "-e", f"TITLE={p['name']}", "-e", f"SUBFOLDER=/v/{pid}/"]  # the dashboard proxies the viewer at this path
+            "-e", f"TITLE={p['name']}", "-e", f"SUBFOLDER=/v/{pid}/",  # the dashboard proxies the viewer at this path
+            # viewer's mic -> the box's default source; "demand" asks the browser only while an app in the box records
+            "-e", "SELKIES_MICROPHONE_ENABLED=true", "-e", "SELKIES_MICROPHONE_ON_START=demand"]
     if p.get("kind", "browser") == "browser":
         args += ["-p", f"127.0.0.1:{pr['cdp']}:9223",
                  "-v", f"{DIR / 'cdp-forward'}:/custom-services.d/cdp-forward:ro",
-                 "-e", "CHROME_CLI=--remote-debugging-port=9222 --hide-crash-restore-bubble --restore-last-session"]  # tabs come back on every start
+                 "-e", "CHROME_CLI=--remote-debugging-port=9222 --hide-crash-restore-bubble --restore-last-session"  # tabs come back on every start
+                 + TOR_FLAGS * bool(p.get("tor"))]
+        if p.get("tor"):  # the box installs and runs its own Tor, so each box gets its own circuits
+            args += ["-v", f"{DIR / 'tor' / 'install'}:/custom-cont-init.d/tor:ro", "-v", f"{DIR / 'tor' / 'run'}:/custom-services.d/tor:ro"]
         if (DIR / "policies").is_dir():
             args += ["-v", f"{DIR / 'policies'}:/etc/chromium/policies/managed:ro"]
     if os.environ.get("ENDLESS_TZ"):
@@ -161,6 +170,10 @@ def stop(pid):
         # the emulator needs longer to flush its disk images; windows gets an ACPI shutdown, which can take minutes
         t = {"android": 30, "windows": 120}.get(load(pid).get("kind"), 10)
         docker("stop", "-t", str(t), f"endless-{pid}", timeout=t + 60)  # --rm removes it
+        for _ in range(40):  # ...in the background: a start right now would clash with the old container's name
+            if not docker("ps", "-aq", "--filter", f"name=^endless-{pid}$", timeout=30).strip():
+                break
+            time.sleep(.5)
 
 
 def create(name, color=None, clone_of=None, kind="browser"):
@@ -175,6 +188,8 @@ def create(name, color=None, clone_of=None, kind="browser"):
         if clone_of:
             src = load(clone_of)
             p["kind"] = src.get("kind", "browser")
+            if src.get("tor"):
+                p["tor"] = True
             if src.get("icon"):
                 for s in ICON_SIZES:
                     shutil.copy(PROFILES / clone_of / f"icon-{s}.png", root / f"icon-{s}.png")
@@ -561,6 +576,8 @@ class Handler(BaseHTTPRequestHandler):
             p["name"] = str(b["name"]).strip()[:60]
         if re.fullmatch(r"#[0-9a-fA-F]{6}", str(b.get("color", ""))):
             p["color"] = b["color"]
+        if isinstance(b.get("tor"), bool) and p.get("kind", "browser") == "browser":  # applies from the next start
+            p["tor"] = b["tor"]
         save(p)
         self.send(200, p)
 

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Mounted at /custom-cont-init.d/ in Tor-enabled browser boxes: runs as root before Chromium starts.
+# Containers are --rm, so this installs Tor on every boot (a few seconds). If it fails, Chromium has no route out: fails closed.
+command -v tor >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tor; }

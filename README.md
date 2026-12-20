@@ -21,6 +21,12 @@ and icon in your taskbar or dock.
   `adb connect 127.0.0.1:<port>` (the port is shown on the card; it only listens on this computer).
 - **Per-box passwords:** lock any box from the ⚙ menu. Only someone at the computer running EndlessChrome can set one;
   visitors through a tunnel or the network must enter it (on top of the dashboard login) before they can see or control that box.
+- **Sound and microphone:** Browser and Full OS boxes play sound in your tab, and your microphone reaches them as the default input.
+  Your browser asks for the mic only while an app in the box is recording. Browsers allow the mic only on `localhost` or HTTPS
+  (such as an ngrok tunnel), not over plain `http://` on your network.
+- **Browse through Tor:** ⚙ → *Browse through Tor* on a Browser profile. The box installs and runs its own Tor when it boots
+  (a running box restarts), and Chromium sends all its traffic, DNS included, through it. This hides your IP address,
+  but it is still Chromium, not Tor Browser: sites can still fingerprint it, and logins in that profile still identify you.
 - **Watch together:** *Copy watch link* in the ⚙ menu gives a read-only live view. Any number of people can watch while one person controls.
 - **Create, clone, rename, recolour, start, stop and delete** profiles from the dashboard (the ⚙ menu on each card).
 - **Custom icons:** upload any image. It is cropped square and converted in your browser to a 48 px favicon and 192/512 px app icons. Without an image, a letter icon in the profile colour is generated.
