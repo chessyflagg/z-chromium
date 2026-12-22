@@ -48,7 +48,7 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:23101:127.0.0.1:23101 user@serv
 ## 行为和限制
 
 - `Z_FIRST_PORT` 默认为 23100，只影响新创建的配置。已有 Chromium 的桌面与 CDP 端口不会自动变更。端口冲突时释放冲突后重新启动。
-- `Z_RESTORE=1` 时，管理端在启动时尝试恢复先前由它启动且没有手动停止的 Chromium。恢复失败查看 `docker compose logs manager`。当前没有后台持续拉起进程的守护逻辑。
+- `Z_RESTORE=1` 时，管理端在启动时尝试恢复先前由它启动且没有手动停止的 Chromium。启动时最多尝试 5 次，每轮间隔依次为 1、3、7、15 秒。恢复失败查看 `docker compose logs manager`。当前没有后台持续拉起进程的守护逻辑。
 - 浏览器是管理端创建的独立容器。单独停止管理端或执行 `docker compose down` 不会关闭现有浏览器。需要全部关闭时，先运行 `docker compose exec manager python3 /app/endlesschrome.py --stop-all`。这会清除恢复标记。
 - 先从面板停止浏览器，再备份 `data/`。登录态能否跨重启取决于网站和 Cookie 生命周期。不同配置共享 `Shared` 目录。容器模式下直接从桌面访问文件，宿主机文件管理器快捷按钮可能不可用。
 - Docker socket 能控制宿主机，面板仅供可信管理员使用。CDP 独立于面板认证，任何能连到调试端口的进程都能控制浏览器。默认仅在宿主机回环发布端口，容器网络内仍须隔离不可信工作负载。请勿公开面板、Docker socket 或裸 CDP。

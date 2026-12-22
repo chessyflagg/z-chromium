@@ -153,18 +153,28 @@ def start(pid):
             (PROFILES / pid / ".restore").touch()
 
 
-def restore():
-    """Only restart browsers the operator previously left running."""
-    for profile in all_profiles():
-        pid = profile["id"]
-        if profile.get("kind", "browser") != "browser":
-            continue
-        try:
-            with lock:
-                if (PROFILES / pid / ".restore").exists():
-                    start(pid)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            print(f"Restore failed for {pid}: {exc}", file=sys.stderr, flush=True)
+def restore(delays=(0, 1, 3, 7, 15)):
+    """Retry transient Docker startup and --rm cleanup races in bounded rounds."""
+    pending = [p["id"] for p in all_profiles() if p.get("kind", "browser") == "browser"]
+    for delay in delays:
+        if not pending:
+            return
+        if delay:
+            time.sleep(delay)
+        retry = []
+        for pid in pending:
+            try:
+                with lock:
+                    # A manual stop or deletion during backoff cancels this request.
+                    if (PROFILES / pid / ".restore").exists():
+                        start(pid)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                print(f"Restore attempt failed for {pid}: {exc}", file=sys.stderr, flush=True)
+                retry.append(pid)
+        pending = retry
+    if pending:
+        print(f"Restore exhausted for {', '.join(pending)}. Check Docker logs and ports.",
+              file=sys.stderr, flush=True)
 
 
 def _launch(pid):

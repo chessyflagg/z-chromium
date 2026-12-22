@@ -69,6 +69,30 @@ class ManagerTests(unittest.TestCase):
         app.restore()
         self.assertEqual(launch.call_count, 2)
 
+    def test_restore_retries_docker_cleanup(self):
+        (self.root / self.pid / ".restore").touch()
+        self.mock("running_ids", return_value=set())
+        launch = self.mock("_launch", side_effect=[RuntimeError("name in use"), None])
+        with patch("sys.stderr"):
+            app.restore(delays=(0, 0, 0))
+        self.assertEqual(launch.call_count, 2)
+
+    def test_cancel_during_backoff(self):
+        (self.root / self.pid / ".restore").touch()
+        self.mock("running_ids", return_value=set())
+        launch = self.mock("_launch", side_effect=RuntimeError("name in use"))
+        with patch("sys.stderr"), patch.object(app.time, "sleep", side_effect=lambda _: app.stop(self.pid)):
+            app.restore(delays=(0, 1))
+        launch.assert_called_once()
+
+    def test_bounded_retries(self):
+        (self.root / self.pid / ".restore").touch()
+        self.mock("running_ids", return_value=set())
+        launch = self.mock("_launch", side_effect=app.PortConflict("port in use"))
+        with patch("sys.stderr"):
+            app.restore(delays=(0, 0, 0))
+        self.assertEqual(launch.call_count, 3)
+
     def test_existing_container(self):
         self.docker.return_value = self.pid + "\n00000000\n"
         self.assertEqual(app.running_ids(), {self.pid})
