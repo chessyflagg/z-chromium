@@ -69,6 +69,19 @@ class ManagerTests(unittest.TestCase):
         app.restore()
         self.assertEqual(launch.call_count, 2)
 
+    def test_stop_requests_browser_exit_before_container_shutdown(self):
+        self.mock("running_ids", return_value={self.pid})
+        marker = self.root / self.pid / ".restore"
+        marker.touch()
+        app.stop(self.pid)
+        close, stop, check = self.docker.call_args_list
+        self.assertEqual(close.args[:4], ("exec", "endless-" + self.pid, "sh", "-c"))
+        self.assertIn("pkill -INT -o -x chromium", close.args[4])
+        self.assertIn("pgrep -x chromium", close.args[4])
+        self.assertEqual(stop.args, ("stop", "-t", "10", "endless-" + self.pid))
+        self.assertEqual(check.args[0], "ps")
+        self.assertFalse(marker.exists())
+
     def test_restore_retries_docker_cleanup(self):
         (self.root / self.pid / ".restore").touch()
         self.mock("running_ids", return_value=set())

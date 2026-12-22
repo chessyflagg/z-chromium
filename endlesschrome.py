@@ -244,9 +244,10 @@ def stop(pid):
 
 def _stop(pid):
     if pid in running_ids():
-        # close Chromium itself first: a container stop kills it before cookies/localStorage reach disk
+        # On Linux, SIGINT requests a normal browser exit. SIGTERM takes the
+        # session-ending path and can lose recently written persistent cookies.
         docker("exec", f"endless-{pid}", "sh", "-c",
-               "pkill -TERM -o chromium; for i in $(seq 20); do pgrep -x chromium >/dev/null || break; sleep .5; done",
+               "pkill -INT -o -x chromium; for i in $(seq 20); do pgrep -x chromium >/dev/null || break; sleep .5; done",
                timeout=30)
         # the emulator needs longer to flush its disk images; windows gets an ACPI shutdown, which can take minutes
         t = {"android": 30, "windows": 120}.get(load(pid).get("kind"), 10)

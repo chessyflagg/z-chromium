@@ -60,3 +60,19 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:23101:127.0.0.1:23101 user@serv
 python3 endlesschrome.py --selftest
 python3 -m unittest discover -s tests -v
 ```
+
+### Linux 真实容器冒烟测试
+
+在独立的 Linux Docker 测试机上运行，使用有权访问本机 `/var/run/docker.sock` 的非 root 用户。先按快速部署步骤设置 `cdp-forward` 的归属和执行权限。测试客户端使用 Node.js 24 和 npm，无需安装桌面浏览器，也无需创建项目 `.env`。
+
+```sh
+client=$(mktemp -d)
+npm install --prefix "$client" --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+NODE_PATH="$client/node_modules" node tests/smoke.cjs
+```
+
+默认从当前代码构建独立的管理镜像。已核对本地 `z-chromium-manager:local` 与当前代码一致时，可加 `--reuse-manager` 跳过构建。首次拉取 Chromium 需预留镜像和容器空间。使用 vfs 时，脚本要求 Docker 所在文件系统至少有 6 GiB 可用空间，首次拉取和构建还要另留余量。
+
+测试使用随机管理密码、临时 Compose 项目、独立数据目录和动态选择的端口。它在虚拟站点检查双客户端接管和重连、下载、Cookie 和 localStorage 持久化，还会验证管理端鉴权、改名、手动停止、冲突返回 409、原端口恢复、克隆与删除。每次只运行一个测试 Chromium。正常退出后删除测试配置并关闭临时管理端，保留 Chromium 镜像和上面创建的客户端目录。若清理失败，按日志中的临时目录核对残留资源。
+
+仓库还提供手动触发的 GitHub Actions 工作流 `Chromium container smoke test`。普通推送和拉取请求不会启动这项容器测试。

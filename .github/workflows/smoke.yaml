@@ -1,0 +1,22 @@
+name: Chromium container smoke test
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare isolated CDP test client
+        run: |
+          sudo chown root:root cdp-forward
+          sudo chmod 755 cdp-forward
+          npm install --prefix "$RUNNER_TEMP/client" --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+      - name: Run real manager and Chromium containers
+        run: NODE_PATH="$RUNNER_TEMP/client/node_modules" node tests/smoke.cjs
