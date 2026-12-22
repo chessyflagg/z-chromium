@@ -2,3 +2,8 @@ data/
 __pycache__/
 brag-output/
 .env
+.env.*
+!.env.example
+*.log
+*.pyc
+.venv/

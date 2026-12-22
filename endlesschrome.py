@@ -1,4 +1,4 @@
-"""EndlessChrome: run and manage many isolated Chromium profiles from one web dashboard.
+"""z-chromium: run and manage many isolated Chromium profiles from one web dashboard.
 
 python endlesschrome.py              dashboard on http://localhost:8790
 python endlesschrome.py --selftest
@@ -9,6 +9,7 @@ Env: ENDLESS_PORT (8790), ENDLESS_DATA (./data), ENDLESS_TZ (e.g. Europe/Berlin)
 """
 import base64, hashlib, hmac, html, http.cookies, json, os, random, re, secrets, shutil, socket, subprocess, sys, threading, time, uuid
 import urllib.request
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,6 +19,7 @@ if (DIR / ".env").exists():  # KEY=VALUE lines; real environment variables win
         key, sep, value = line.partition("=")
         if sep and not key.strip().startswith("#"):
             os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+HOST_ROOT = Path(os.environ.get("Z_HOST_ROOT", DIR))
 DATA = Path(os.environ.get("ENDLESS_DATA", DIR / "data")).resolve()
 PROFILES, SHARED = DATA / "profiles", DATA / "shared"
 KINDS = {  # what a profile runs: browser/os share Selkies + /config; android and windows are KVM machines with noVNC
@@ -32,7 +34,9 @@ BIND = os.environ.get("ENDLESS_BIND", "127.0.0.1")
 LOCAL = BIND in ("127.0.0.1", "localhost")
 USER = os.environ.get("ENDLESS_USER", "endless")
 PASSWORD = os.environ.get("ENDLESS_PASSWORD", "")
-FIRST_PORT = 23100
+FIRST_PORT = int(os.environ.get("Z_FIRST_PORT", "23100"))
+if not 1024 <= FIRST_PORT <= 65534:
+    raise ValueError("Z_FIRST_PORT must be 1024..65534")
 FOLDERS = ("Downloads", "Documents", "Shared")
 ICON_SIZES = ("48", "192", "512")  # favicon, app icon, splash/store icon
 PALETTE = ["#4f7cff", "#ff6b4f", "#22b07d", "#b55cff", "#ffb020", "#ff4f9a", "#14a8c4", "#7a8b99"]
@@ -46,7 +50,11 @@ def load(pid):
 
 
 def save(p):
-    (PROFILES / p["id"] / "profile.json").write_text(json.dumps(p, indent=2), "utf-8")
+    with lock:
+        dest = PROFILES / p["id"] / "profile.json"
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(json.dumps(p, indent=2), "utf-8")
+        tmp.replace(dest)
 
 
 def all_profiles():
@@ -65,7 +73,7 @@ def docker(*args, timeout=900):
 
 def running_ids():
     out = docker("ps", "--filter", "label=endlesschrome", "--format", '{{.Label "endlesschrome"}}', timeout=30)
-    return set(out.split())
+    return {pid for pid in out.split() if re.fullmatch(r"[a-f0-9]{8}", pid) and (PROFILES / pid / "profile.json").is_file()}
 
 
 def port_free(port):
@@ -81,7 +89,10 @@ def port_free(port):
 def alloc_ports(n):
     used = {v for p in all_profiles() for v in p["ports"].values()}
     out, port = [], FIRST_PORT
+    used.add(PORT)
     while len(out) < n:
+        if port > 65535:
+            raise RuntimeError("No free port pair. Check Z_FIRST_PORT and existing profiles.")
         if port not in used and port_free(port):
             out.append(port)
         port += 1
@@ -114,13 +125,62 @@ def android_prepare(p):
     docker("run", "--rm", "-u", "0", *vols, "--entrypoint", "sh", image_of(p), "-c", "chown 1300:1301 /v0 /v1")
 
 
+class PortConflict(RuntimeError):
+    pass
+
+
+def cdp_ready(port):
+    """Check HTTP discovery without following redirects or using system proxies."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        conn.request("GET", "/json/version")
+        r = conn.getresponse()
+        if r.status != 200:
+            return False
+        data = json.loads(r.read(65536))
+        return isinstance(data, dict) and str(data.get("webSocketDebuggerUrl", "")).startswith(("ws://", "wss://"))
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
 def start(pid):
-    p, home = load(pid), PROFILES / pid / "home"
     with lock:
-        # Hyper-V/WinNAT reserves new port ranges after reboots; a stored port can become unbindable, so move it
-        if not all(map(port_free, p["ports"].values())):
-            p["ports"] = dict(zip(p["ports"], alloc_ports(len(p["ports"]))))
-            save(p)
+        if pid not in running_ids():
+            _launch(pid)
+        if load(pid).get("kind", "browser") == "browser":
+            (PROFILES / pid / ".restore").touch()
+
+
+def restore():
+    """Only restart browsers the operator previously left running."""
+    for profile in all_profiles():
+        pid = profile["id"]
+        if profile.get("kind", "browser") != "browser":
+            continue
+        try:
+            with lock:
+                if (PROFILES / pid / ".restore").exists():
+                    start(pid)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"Restore failed for {pid}: {exc}", file=sys.stderr, flush=True)
+
+
+def _launch(pid):
+    p, home = load(pid), PROFILES / pid / "home"
+    if p.get("kind", "browser") == "browser":
+        # Docker owns the actual bind. A probe must not mistake TIME_WAIT for a listener.
+        for role, port in p["ports"].items():
+            if port == PORT:
+                raise PortConflict(f"{role} port {port} conflicts with the dashboard")
+            with socket.socket() as sock:
+                sock.settimeout(0.3)
+                if sock.connect_ex(("127.0.0.1", port)) == 0:
+                    raise PortConflict(f"{role} port {port} is busy. Free it and retry. Ports unchanged.")
+    elif not all(map(port_free, p["ports"].values())):
+        p["ports"] = dict(zip(p["ports"], alloc_ports(len(p["ports"]))))
+        save(p)
     pr = p["ports"]
     args = ["run", "-d", "--rm", "--name", f"endless-{pid}", "--label", f"endlesschrome={pid}",
             "--hostname", re.sub(r"[^a-z0-9-]", "", p["name"].lower().replace(" ", "-"))[:40] or pid]
@@ -147,21 +207,32 @@ def start(pid):
             "-e", "SELKIES_MICROPHONE_ENABLED=true", "-e", "SELKIES_MICROPHONE_ON_START=demand"]
     if p.get("kind", "browser") == "browser":
         args += ["-p", f"127.0.0.1:{pr['cdp']}:9223",
-                 "-v", f"{DIR / 'cdp-forward'}:/custom-services.d/cdp-forward:ro",
+                 "-v", f"{HOST_ROOT / 'cdp-forward'}:/custom-services.d/cdp-forward:ro",
                  "-e", "CHROME_CLI=--remote-debugging-port=9222 --hide-crash-restore-bubble --restore-last-session"  # tabs come back on every start
                  + TOR_FLAGS * bool(p.get("tor"))]
         if p.get("tor"):  # the box installs and runs its own Tor, so each box gets its own circuits
-            args += ["-v", f"{DIR / 'tor' / 'install'}:/custom-cont-init.d/tor:ro", "-v", f"{DIR / 'tor' / 'run'}:/custom-services.d/tor:ro"]
+            args += ["-v", f"{HOST_ROOT / 'tor' / 'install'}:/custom-cont-init.d/tor:ro", "-v", f"{HOST_ROOT / 'tor' / 'run'}:/custom-services.d/tor:ro"]
         if (DIR / "policies").is_dir():
-            args += ["-v", f"{DIR / 'policies'}:/etc/chromium/policies/managed:ro"]
+            args += ["-v", f"{HOST_ROOT / 'policies'}:/etc/chromium/policies/managed:ro"]
     if os.environ.get("ENDLESS_TZ"):
         args += ["-e", f"TZ={os.environ['ENDLESS_TZ']}"]
     if hasattr(os, "getuid"):
         args += ["-e", f"PUID={os.getuid()}", "-e", f"PGID={os.getgid()}"]
-    docker(*args, image_of(p))
+    try:
+        docker(*args, image_of(p))
+    except RuntimeError as exc:
+        if any(t in str(exc).lower() for t in ("port is already allocated", "address already in use")):
+            raise PortConflict("Docker could not bind the saved ports. Free them and retry.") from exc
+        raise
 
 
 def stop(pid):
+    with lock:
+        _stop(pid)
+        (PROFILES / pid / ".restore").unlink(missing_ok=True)
+
+
+def _stop(pid):
     if pid in running_ids():
         # close Chromium itself first: a container stop kills it before cookies/localStorage reach disk
         docker("exec", f"endless-{pid}", "sh", "-c",
@@ -221,6 +292,11 @@ def create(name, color=None, clone_of=None, kind="browser"):
 
 
 def delete(pid):
+    with lock:
+        _delete(pid)
+
+
+def _delete(pid):
     stop(pid)
     in_image(image_of(load(pid)), "rm -rf /p/home", (PROFILES / pid, "/p"))
     if vols := box_volumes(pid, load(pid).get("kind")):
@@ -469,6 +545,22 @@ class Handler(BaseHTTPRequestHandler):
         if not self.guard():
             return
         path = self.path.split("?")[0]
+        if path == "/healthz":
+            return self.send(200, {"status": "ok"})
+        match = re.fullmatch(r"/api/profiles/(\w+)/cdp", path)
+        if match:
+            pid = match[1]
+            if not (PROFILES / pid / "profile.json").exists():
+                return self.send(404, {"error": "not found"})
+            if not self.box_ok(pid):
+                return self.send(403, {"error": "this box is locked"})
+            p = load(pid)
+            if p.get("kind", "browser") != "browser":
+                return self.send(400, {"error": "Chromium profiles only"})
+            port = p["ports"]["cdp"]
+            running = pid in running_ids()
+            return self.send(200, {"endpoint": f"http://127.0.0.1:{port}", "running": running,
+                                   "ready": running and cdp_ready(port)})
         if path == "/":
             return self.send(200, (DIR / "static" / "index.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/api/profiles":
@@ -560,6 +652,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.send(404, {"error": "unknown folder"})
             self.send(200, {"ok": True})
+        except PortConflict as e:
+            self.send(409, {"error": str(e)})
         except Exception as e:
             self.send(500, {"error": str(e)})
 
@@ -626,7 +720,12 @@ def selftest():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--selftest"]:
+    if sys.argv[1:] == ["--healthcheck"]:
+        conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)
+        auth = base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
+        conn.request("GET", "/healthz", headers={"Authorization": "Basic " + auth})
+        sys.exit(0 if conn.getresponse().status == 200 else 1)
+    elif sys.argv[1:] == ["--selftest"]:
         selftest()
     elif sys.argv[1:] == ["--stop-all"]:  # used by windows/endless-off.ps1
         for pid in running_ids():
@@ -637,5 +736,8 @@ if __name__ == "__main__":
             sys.exit("ENDLESS_BIND exposes the dashboard to other devices: set ENDLESS_PASSWORD too.")
         PROFILES.mkdir(parents=True, exist_ok=True)
         SHARED.mkdir(parents=True, exist_ok=True)
-        print(f"EndlessChrome on http://{'localhost' if LOCAL else BIND}:{PORT}")
-        ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
+        server = ThreadingHTTPServer((BIND, PORT), Handler)
+        print(f"z-chromium on http://{BIND}:{PORT}", flush=True)
+        if os.environ.get("Z_RESTORE", "1") == "1":
+            threading.Thread(target=restore, daemon=True).start()
+        server.serve_forever()

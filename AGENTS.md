@@ -1,6 +1,8 @@
-# AGENTS.md
+# z-chromium
 
-Notes for AI coding agents working on EndlessChrome. Read README.md first for what the product does.
+Read docs/HANDOFF.md and README.md before working. Preserve pinned Chromium ports on restart. Only allocate new Chromium ports when creating a profile. Never use real profiles or credentials in tests. Update the handoff after major changes.
+
+## Inherited development notes
 
 ## Layout
 

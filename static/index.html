@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>EndlessChrome</title>
+<title>z-chromium</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%234f7cff'/%3E%3Cpath d='M18 32c0-7 6-12 14-12s14 5 14 12-6 12-14 12' fill='none' stroke='%23fff' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
   :root {
@@ -88,7 +88,7 @@
 <body>
 <header>
   <div>
-    <h1>EndlessChrome</h1>
+    <h1>z-chromium</h1>
     <div class="sub" id="summary">Loading…</div>
   </div>
   <div class="grow"></div>
@@ -202,6 +202,7 @@ function card(p) {
       <button class="gear" aria-label="Profile settings" aria-haspopup="menu" aria-expanded="${openMenu === p.id}">${ICONS.gear}</button>
     </div>
     <button class="primary open">Open</button>
+    ${(p.kind || "browser") === "browser" ? '<button class="cdp folder" title="Copy the Docker host loopback address"></button>' : ""}
     ${p.kind === "android" ? `<div class="hint">Install apps from the ⚙ menu, or deploy from Android Studio after
       <code>adb connect 127.0.0.1:${p.ports.cdp}</code> on this computer. Phone storage stays inside the box; Clone and Delete include it.</div>`
     : p.kind === "windows" ? `<div class="hint">The first start downloads and installs Windows 11 (about 20 minutes); progress shows in the box.
@@ -225,7 +226,18 @@ function card(p) {
   el.querySelector(".open").onclick = () => window.open(`/p/${p.id}/`, `ec-${p.id}`);
   el.querySelector(".gear").onclick = e => { e.stopPropagation(); openMenu = openMenu === p.id ? null : p.id; render();
                                              grid.querySelector(".menu button")?.focus(); };
-  el.querySelectorAll(".folder").forEach(btn =>
+  const cdp = el.querySelector(".cdp");
+  if (cdp) {
+    const url = "http://127.0.0.1:" + Number(p.ports.cdp);
+    cdp.textContent = "Copy CDP · " + url;
+    cdp.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(url);
+        toast("Copied Docker host CDP address");
+      } catch { window.prompt("Docker host CDP address", url); }
+    };
+  }
+  el.querySelectorAll(".folder[data-f]").forEach(btn =>
     btn.onclick = () => api(`/api/profiles/${p.id}/folder/${btn.dataset.f}`, "POST").catch(e => toast(e.message)));
   el.querySelectorAll(".menu button").forEach(btn => btn.onclick = () => { openMenu = null; render(); act(p, btn.dataset.a); });
   return el;

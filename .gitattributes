@@ -1,3 +1,7 @@
 # cdp-forward runs inside Linux containers: CRLF would break its shebang
 cdp-forward text eol=lf
 tor/* text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+Dockerfile text eol=lf

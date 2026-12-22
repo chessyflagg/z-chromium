@@ -1,0 +1,35 @@
+name: z-chromium
+services:
+  manager:
+    build: .
+    image: z-chromium-manager:local
+    init: true
+    restart: unless-stopped
+    network_mode: host
+    user: "${Z_UID:-1000}:${Z_GID:-1000}"
+    group_add:
+      - "${Z_DOCKER_GID:?Run sh scripts/configure.sh first}"
+    environment:
+      HOME: /tmp
+      ENDLESS_DATA: "${Z_ROOT:?Set Z_ROOT in .env}/data"
+      Z_HOST_ROOT: "${Z_ROOT}"
+      ENDLESS_PORT: "${ENDLESS_PORT:-8790}"
+      ENDLESS_BIND: "127.0.0.1"
+      ENDLESS_USER: "${ENDLESS_USER:-admin}"
+      ENDLESS_PASSWORD: "${ENDLESS_PASSWORD:?Choose a strong dashboard password}"
+      ENDLESS_TZ: "${ENDLESS_TZ:-UTC}"
+      ENDLESS_IMAGE: "${ENDLESS_IMAGE:-lscr.io/linuxserver/chromium:latest}"
+      Z_FIRST_PORT: "${Z_FIRST_PORT:-23100}"
+      Z_RESTORE: "${Z_RESTORE:-1}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: "${Z_ROOT}/data"
+        target: "${Z_ROOT}/data"
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python3", "/app/endlesschrome.py", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

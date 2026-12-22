@@ -1,0 +1,9 @@
+**
+!endlesschrome.py
+!cdp-forward
+!static/
+!static/**
+!policies/
+!policies/**
+!tor/
+!tor/**
