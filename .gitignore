@@ -7,3 +7,4 @@ brag-output/
 *.log
 *.pyc
 .venv/
+/.local-handoff.md
