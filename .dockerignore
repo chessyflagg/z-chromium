@@ -1,5 +1,6 @@
 **
 !endlesschrome.py
+!cdp_gateway.py
 !cdp-forward
 !static/
 !static/**

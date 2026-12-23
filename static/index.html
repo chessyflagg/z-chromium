@@ -117,6 +117,36 @@
   #advanced {display:grid;gap:12px}
   #toast {z-index:20;max-width:min(92vw,600px);overflow-wrap:anywhere}
   #panel-content {white-space:pre-line;overflow-wrap:anywhere}
+  .remote-link {display:flex;align-items:center;gap:7px;padding:8px 11px;font-size:13px}
+  .remote-link small {margin-left:auto;color:var(--muted)}
+  .remote-link.on {color:var(--accent)}
+  .remote-link.on .dot {background:var(--ok)}
+  #remote {width:min(610px,94vw);overflow-wrap:anywhere}
+  #remote h2 {flex:1}
+  #remote h3 {font-size:14px;margin:18px 0 8px}
+  #remote p {margin:6px 0;line-height:1.65}
+  #remote .entry:first-child {padding-top:0}
+  #remote .entry:last-child {border:0}
+  #remote-status,#issued {background:var(--raise);border-radius:10px;padding:14px;margin:14px 0}
+  #remote-status strong {font-size:14px}
+  #remote-address {font:13px ui-monospace,monospace}
+  #remote-form {display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+  #remote-form label {flex:1 1 145px;min-width:0}
+  #remote-form input {min-width:0;width:100%;background:var(--card)}
+  #remote-msg {min-height:1.5em}
+  #remote-msg.danger {color:var(--danger)}
+  #issued strong {font-size:14px}
+  #issued label {margin-top:12px}
+  #issued .actions {justify-content:start;flex-wrap:wrap;margin-top:10px}
+  #issued input {font:13px ui-monospace,monospace}
+  @media(max-width:480px){
+    #remote {padding:14px}
+    #remote h2,#remote-address {flex-basis:100%}
+    #remote-location {padding:6px 0 0;gap:8px}
+    #remote-location button {width:100%}
+    #remote-form label,#remote-form button {flex-basis:100%}
+    #remote-msg:empty {display:none}
+  }
   @media(max-width:600px){.tools{padding:0 16px}header>div:first-child{width:100%}header .grow{display:none}header button{flex:auto;padding:7px 9px}.tools input[type=text]{max-width:none;width:100%}.top{gap:8px}.card{padding:14px}}
 </style>
 </head>
@@ -144,6 +174,36 @@
 <dialog id="panel"><div class="entry"><span id="panel-title"></span><button onclick="this.closest('dialog').close()">关闭</button></div>
   <div id="panel-content"></div><p id="panel-msg" role="status"></p></dialog>
 <main id="grid"></main>
+
+<dialog id="remote" aria-labelledby="remote-title">
+  <div class="entry"><h2 id="remote-title">远程 CDP</h2>
+    <button id="remote-refresh">刷新状态</button><button id="remote-close">关闭</button></div>
+  <div id="remote-status">
+    <strong id="remote-mode"></strong>
+    <p id="remote-note"></p>
+    <div class="entry" id="remote-location"><span id="remote-address"></span><button id="copy-base">复制地址</button></div>
+  </div>
+  <div id="remote-create" hidden>
+    <h3>添加可信服务</h3>
+    <p>授权后可完全控制此浏览器，包括已登录的页面。请填写网关实际看到的来源 IPv4，尽量只允许单个地址。</p>
+    <form id="remote-form">
+      <label>服务名称<input type="text" id="service" maxlength="40" placeholder="例如 mclaw" autocomplete="off" required></label>
+      <label>来源 IP 或 CIDR<input type="text" id="source" placeholder="例如 192.0.2.10" autocomplete="off" required></label>
+      <button class="primary">生成授权</button>
+    </form>
+  </div>
+  <section id="issued" hidden>
+    <strong>请立即保存，关闭后无法再次查看</strong>
+    <p>支持请求头时，填写上方地址和 Authorization 请求头。只接受网址时，使用含令牌的固定链接。请勿分享链接或写入日志。</p>
+    <label>Authorization<input id="issued-header" type="password" autocomplete="off" readonly></label>
+    <label>固定 WebSocket 链接<input id="issued-url" type="password" autocomplete="off" readonly></label>
+    <div class="actions"><button id="copy-header">复制请求头值</button><button id="copy-url">复制固定链接</button>
+      <button id="issued-done">已保存</button></div>
+  </section>
+  <p id="remote-msg" role="status"></p>
+  <h3 id="grant-title">服务授权</h3>
+  <div id="grant-list"></div>
+</dialog>
 
 <dialog id="dlg">
   <form method="dialog" id="form">
@@ -216,7 +276,7 @@ const FOLDER_HELP = {
   Shared: "公共文件夹",
 };
 const grid = document.getElementById("grid"), dlg = document.getElementById("dlg"), toastEl = document.getElementById("toast");
-let profiles = [], busy = new Set(), openMenu = null, localClient = false;
+let profiles = [], busy = new Set(), openMenu = null, localClient = false, gateway = "off", remoteCounts = {};
 
 const iconUrl = p => p.icon ? `/p/${p.id}/icon-192.png?v=${p.icon}` : `/p/${p.id}/icon.svg`;
 
@@ -247,6 +307,8 @@ async function refresh() {
     $("images").textContent = data.image_update ? "内核版本 · 有更新" : "内核版本";
     $("images").classList.toggle("update", !!data.image_update);
     localClient = data.local_client;
+    gateway = data.gateway;
+    remoteCounts = data.remote || {};
     $("backups").hidden = !localClient;
     for (const id of picked) if (!profiles.some(p => p.id === id)) picked.delete(id);
     $("summary").textContent = `共 ${profiles.length} 个实例 · ${profiles.filter(p => p.running).length} 个运行中 · ${data.watch ? "每 " + data.watch + " 秒巡检" : "巡检关闭"}`;
@@ -281,6 +343,7 @@ function card(p) {
     </div>
     <div class="metrics"></div><button class="primary open">打开桌面</button>
     ${(p.kind || "browser") === "browser" ? '<button class="cdp folder" title="复制服务器回环地址"></button>' : ""}
+    ${browser(p) && localClient ? '<button class="remote-link"><span class="dot"></span>远程 CDP<small></small></button>' : ""}
     ${p.kind === "android" ? `<div class="hint">可从菜单安装 APK，或使用 <code>adb connect 127.0.0.1:${p.ports.cdp}</code></div>`
     : p.kind === "windows" ? `<div class="hint">首次安装约需 20 分钟，打开桌面查看进度。</div>` : `<div class="folders-label">文件夹</div>
     <div class="folders">${["Downloads", "Documents", "Shared"].map(f =>
@@ -321,6 +384,14 @@ function card(p) {
   el.querySelector(".gear").onclick = e => { e.stopPropagation(); openMenu = openMenu === p.id ? null : p.id; render();
                                              grid.querySelector(".menu button")?.focus(); };
   const cdp = el.querySelector(".cdp");
+  const remote = el.querySelector(".remote-link");
+  if (remote) {
+    remote.classList.toggle("on", gateway === "on");
+    const counts = remoteCounts[p.id];
+    const label = counts ? counts.grants + " 项授权 · " + counts.connections + " 个连接" : "添加授权";
+    remote.querySelector("small").textContent = {on:label,off:"网关未启用",error:"网关异常"}[gateway] + " →";
+    remote.onclick = () => openRemote(p);
+  }
   if (cdp) {
     const url = "http://127.0.0.1:" + Number(p.ports.cdp);
     cdp.textContent = "CDP  " + url;
@@ -419,6 +490,116 @@ async function toPngs(file) {
 
 let mode, target, iconChange;  // iconChange: undefined = untouched, null = back to letters, object = new PNGs
 const $ = id => document.getElementById(id);
+let remoteProfile, remoteBusy = false, issuedId = "", remoteCheck = 0, remoteHealth = "";
+function remoteMessage(text = "", error = false) {
+  $("remote-msg").textContent = text;
+  $("remote-msg").classList.toggle("danger", error);
+}
+function clearIssued() {
+  issuedId = $("issued-header").value = $("issued-url").value = "";
+  $("issued").hidden = true;
+  $("remote-create").hidden = !$("remote-address").textContent;
+}
+function openRemote(p) {
+  remoteProfile = p;
+  remoteHealth = "";
+  $("remote-title").textContent = "远程 CDP · " + p.name;
+  $("remote-form").reset();
+  $("remote-address").textContent = $("remote-note").textContent = "";
+  $("remote-location").hidden = true;
+  $("remote-mode").textContent = "正在读取网关状态…";
+  $("grant-list").replaceChildren();
+  $("grant-title").textContent = "服务授权";
+  clearIssued();
+  $("remote").showModal();
+  loadRemote();
+}
+function showAccess(state) {
+  const {endpoint, grants} = state;
+  if (issuedId && !grants.some(g => g.id === issuedId)) clearIssued();
+  remoteCounts[remoteProfile.id] = grants.length ? {grants:grants.length,
+    connections:grants.reduce((n,g) => n + g.connections,0)} : null;
+  gateway = endpoint ? "on" : state.error ? "error" : "off";
+  $("remote-address").textContent = endpoint;
+  $("remote-location").hidden = !endpoint;
+  $("remote-create").hidden = !endpoint || !!issuedId;
+  $("remote-mode").textContent = endpoint ? (endpoint.startsWith("https:") ? "TLS 网关已启用" : "仅本机测试") + remoteHealth :
+    state.error ? "网关启动失败" : "网关未启用";
+  $("remote-note").textContent = state.error || (endpoint ? "通过网关访问，无需转发实例端口。" :
+    "本机 CDP 可照常使用。要跨机接入，请在服务器配置 Z_CDP_BIND、Z_CDP_HOST 和 TLS 证书，再重启管理端。详见 README 的远程 CDP 章节。");
+  $("grant-title").textContent = "服务授权 · " + grants.length;
+  const list = $("grant-list");
+  list.replaceChildren();
+  if (!grants.length) {
+    const note = document.createElement("p");
+    note.textContent = "此实例尚未授权任何服务。";
+    list.append(note);
+  }
+  for (const g of grants) {
+    const row = document.createElement("div"), label = document.createElement("span");
+    const detail = document.createElement("small"), revoke = document.createElement("button");
+    row.className = "entry";
+    label.textContent = g.name + " · " + g.connections + " 个连接";
+    detail.textContent = g.source + " · 创建于 " + new Date(g.created * 1000).toLocaleString();
+    label.append(detail);
+    revoke.className = "danger";
+    revoke.textContent = "撤销";
+    revoke.onclick = () => {
+      if (confirm("撤销「" + g.name + "」的授权并断开它的现有连接？")) loadRemote(g.id + "/revoke");
+    };
+    row.append(label, revoke);
+    list.append(row);
+  }
+}
+async function checkRemoteHealth(base) {
+  const check = ++remoteCheck;
+  let status;
+  try {
+    const cdp = await api(base + "/cdp");
+    status = !cdp.running ? "实例已停止" : cdp.ready ? "CDP 可发现" : "CDP 尚未就绪";
+  } catch { status = "无法读取实例状态"; }
+  if (check !== remoteCheck || !$("remote").open || !$("remote-address").textContent) return;
+  remoteHealth = " · " + status;
+  $("remote-mode").textContent = $("remote-mode").textContent.split(" · ")[0] + remoteHealth;
+}
+async function loadRemote(action = "", body) {
+  if (remoteBusy) return;
+  remoteBusy = true;
+  const base = "/api/profiles/" + remoteProfile.id;
+  const disable = value => $("remote").querySelectorAll("button").forEach(b => b.disabled = value);
+  disable(true);
+  remoteMessage("正在处理…");
+  try {
+    const state = action ? await api(base + "/remote/" + action, "POST", body) : await api(base + "/remote");
+    if (action === "issue") {
+      issuedId = state.id;
+      $("issued-header").value = "Bearer " + state.token;
+      $("issued-url").value = state.url;
+      $("issued").hidden = false;
+      $("remote-form").reset();
+    }
+    showAccess(state);
+    remoteMessage(action ? (action === "issue" ? "授权已生成，请保存凭据。" : "已撤销授权。") : "");
+    if (!action && state.endpoint) checkRemoteHealth(base);
+  } catch (e) { remoteMessage(e.message, true); }
+  finally { remoteBusy = false; disable(false); }
+}
+$("remote-form").onsubmit = e => {
+  e.preventDefault();
+  loadRemote("issue", {name:$("service").value.trim(),source:$("source").value.trim()});
+};
+$("remote-close").onclick = () => $("remote").close();
+$("remote").oncancel = e => { if (remoteBusy) e.preventDefault(); };
+$("remote").onclose = () => { ++remoteCheck; clearIssued(); remoteMessage(); render(); };
+$("issued-done").onclick = () => { clearIssued(); remoteMessage(); };
+$("remote-refresh").onclick = () => loadRemote();
+for (const [button, field] of [["copy-base","remote-address"],["copy-header","issued-header"],["copy-url","issued-url"]]) {
+  $(button).onclick = async () => {
+    const value = $(field).value || $(field).textContent;
+    try { await navigator.clipboard.writeText(value); remoteMessage("已复制"); }
+    catch { window.prompt("请手动复制，注意保护凭据", value); }
+  };
+}
 
 function showPreview() {
   $("f-preview").src = iconChange ? "data:image/png;base64," + iconChange[192]

@@ -96,6 +96,9 @@ async function checkBrowser(endpoint, marker, write, download) {
 async function run(root) {
   const listener = await listen(0);
   const port = listener.address().port;
+  const gateway = await listen(0);
+  const gatewayPort = gateway.address().port;
+  await new Promise(resolve => gateway.close(resolve));
   await new Promise(resolve => listener.close(resolve));
   const project = path.basename(root).toLowerCase();
   const data = path.join(root, 'data');
@@ -113,6 +116,7 @@ async function run(root) {
     Z_ROOT: root, Z_UID: String(process.getuid()), Z_GID: String(process.getgid()),
     Z_DOCKER_GID: String(fs.statSync('/var/run/docker.sock').gid),
     ENDLESS_PASSWORD: password, ENDLESS_PORT: String(port),
+    Z_CDP_BIND: host, Z_CDP_PORT: String(gatewayPort),
     Z_FIRST_PORT: String(randomInt(20000, 32000)), Z_RESTORE: '1', Z_WATCH_INTERVAL: '15',
   };
   const docker = (...args) => execFileSync('docker', args, {
@@ -132,7 +136,8 @@ async function run(root) {
       signal: AbortSignal.timeout(method === 'GET' ? 10000 : 960000),
     });
     const text = await res.text();
-    assert.equal(res.status, status, method + ' ' + route + ' returned ' + res.status + ' ' + text.slice(0, 300));
+    assert.equal(res.status, status, method + ' ' + route + ' returned ' + res.status +
+      (route.endsWith('/issue') ? '' : ' ' + text.slice(0, 300)));
     return text && JSON.parse(text);
   }
 
@@ -198,6 +203,19 @@ async function run(root) {
     const route = profiles + '/' + p.id;
     const marker = randomBytes(8).toString('hex');
     await checkBrowser(await ready(p), marker, true, path.join(profileDir(p.id), 'home/Downloads/probe.txt'));
+    const access = await api('POST', route + '/remote/issue', { name: 'smoke', source: host }, 201);
+    assert.equal(access.endpoint, 'http://' + host + ':' + gatewayPort);
+    const discovery = access.endpoint + '/json/version';
+    assert.equal((await fetch(discovery)).status, 401);
+    const headers = { Authorization: 'Bearer ' + access.token };
+    const client = await chromium.connectOverCDP(access.endpoint, { headers, noDefaults: true, timeout: 30000 });
+    try {
+      assert.ok(client.version());
+      assert.equal((await api('GET', route + '/remote')).grants[0].connections, 1);
+    } finally {
+      await client.close();
+    }
+    console.log('PASS authenticated CDP discovery and WebSocket');
     const config = JSON.parse(docker('inspect', ownedContainer(p.id)))[0].HostConfig;
     assert.equal(config.NanoCpus, 1000000000);
     assert.equal(config.Memory, 1536 * 1024 ** 2);
@@ -224,6 +242,20 @@ async function run(root) {
     await api('POST', route + '/start');
     await checkBrowser(await ready(p), marker, false);
     console.log('PASS manual stop, port conflict, fixed ports and persistence');
+    try {
+      const reconnected = await chromium.connectOverCDP(access.url, { noDefaults: true, timeout: 30000 });
+      try {
+        await api('POST', route + '/remote/' + access.id + '/revoke');
+        await waitFor('disconnect after revocation', () => !reconnected.isConnected(), 10);
+        assert.equal((await fetch(discovery, { headers })).status, 403);
+      } finally {
+        if (reconnected.isConnected()) await reconnected.close();
+      }
+    } catch {
+      // Client errors may contain the complete credential-bearing WebSocket URL.
+      throw Error('Direct CDP reconnect or revocation failed');
+    }
+    console.log('PASS fixed gateway link after restart and active revocation');
 
     // Simulate external container loss without clearing the manager's restore marker.
     const old = ownedContainer(p.id);

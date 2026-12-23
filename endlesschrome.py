@@ -51,6 +51,11 @@ if WATCH and WATCH < 15:
 health = {}
 events = deque(maxlen=200)
 events_lock = threading.Lock()
+gateway_bind = os.environ.get("Z_CDP_BIND", "").strip()
+gateway_port = None
+gateway_endpoint = ""
+gateway_error = ""
+grants = None
 
 
 def event(pid, message):
@@ -106,6 +111,7 @@ def alloc_ports(n):
     used = {v for p in all_profiles() for v in p["ports"].values()}
     out, port = [], FIRST_PORT
     used.add(PORT)
+    used.add(gateway_port)
     while len(out) < n:
         if port > 65535:
             raise RuntimeError("No free port pair. Check Z_FIRST_PORT and existing profiles.")
@@ -171,6 +177,76 @@ def discovery(port):
 
 def cdp_ready(port):
     return bool(discovery(port))
+
+
+def remote_target(pid):
+    """Fail closed on stale metadata, a stopped container or an unrelated port owner."""
+    try:
+        p = load(pid)
+        if p.get("kind", "browser") != "browser":
+            return None, {}
+        port = p["ports"]["cdp"]
+        mapped = docker("inspect", "--type", "container", "--format",
+                        '{{index .Config.Labels "endlesschrome"}} {{json (index .NetworkSettings.Ports "9223/tcp")}}',
+                        "endless-" + pid, timeout=4)
+        owner, _, info = mapped.partition(" ")
+        if owner == pid and json.loads(info) == [{"HostIp": "127.0.0.1", "HostPort": str(port)}]:
+            return port, discovery(port)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return None, {}
+
+
+def grant_store():
+    global grants
+    with lock:
+        if grants is None:
+            from cdp_gateway import Grants
+            grants = Grants(PROFILES)
+        return grants
+
+
+def launch_gateway():
+    global gateway_endpoint, gateway_error, gateway_port
+    if not gateway_bind:
+        return
+    import asyncio
+    from cdp_gateway import Gateway, configuration
+    from concurrent.futures import Future
+
+    async def listen(started):
+        endpoint, tls = configuration(gateway_bind, gateway_port, os.environ.get("Z_CDP_HOST", ""), DATA)
+        gateway = Gateway(endpoint, grant_store(), remote_target)
+        options = dict(ssl=tls, ssl_handshake_timeout=5, ssl_shutdown_timeout=2) if tls else {}
+        async with await asyncio.start_server(gateway.handle, gateway_bind, gateway_port,
+                                              limit=16384, **options) as listener:
+            started.set_result(endpoint)
+            await listener.serve_forever()
+
+    def run(started):
+        try:
+            asyncio.run(listen(started))
+        except Exception as e:
+            if not started.done():
+                started.set_exception(e)
+            else:
+                global gateway_endpoint, gateway_error
+                gateway_endpoint, gateway_error = "", "网关已停止，请检查管理端日志"
+                event("manager", gateway_error)
+    try:
+        if not PASSWORD or not LOCAL:
+            raise ValueError("启用网关需要设置管理密码，面板须绑定回环地址")
+        gateway_port = int(os.environ.get("Z_CDP_PORT", "9443"))
+        if gateway_port == PORT or any(gateway_port in p["ports"].values() for p in all_profiles()):
+            raise ValueError("网关端口与管理端或已有实例冲突")
+        started = Future()
+        threading.Thread(target=run, args=(started,), daemon=True).start()
+        gateway_endpoint = started.result()
+        event("manager", "CDP 网关已启动")
+    except (OSError, ValueError, RuntimeError) as e:
+        gateway_port = None
+        gateway_error = "网关启动失败，请检查地址、端口、证书和配置。" + str(e)
+        event("manager", gateway_error)
 
 
 def start(pid):
@@ -248,7 +324,7 @@ def configure(p, b):
         raise PortConflict("请先手动停止实例，再编辑端口")
     reserved = {v for other in all_profiles() if other["id"] != pid for v in other["ports"].values()}
     for port in ports.values():
-        if port == PORT or port in reserved or not port_free(port):
+        if port in (PORT, gateway_port) or port in reserved or not port_free(port):
             raise PortConflict(f"端口 {port} 已占用或被保留")
     p["ports"] = ports
 
@@ -498,6 +574,8 @@ def delete(pid):
 
 def _delete(pid):
     stop(pid)
+    if grants is not None:
+        grants.revoke(pid)
     in_image(image_of(load(pid)), "rm -rf /p/home", (PROFILES / pid, "/p"))
     if vols := box_volumes(pid, load(pid).get("kind")):
         docker("volume", "rm", "-f", *[v for v, _ in vols])
@@ -948,6 +1026,36 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}")
 
+    def remote_access(self, pid, action=None):
+        if not self.is_local():
+            return self.send(403, {"error": "仅限本机管理"})
+        if not (PROFILES / pid / "profile.json").is_file() or load(pid).get("kind", "browser") != "browser":
+            return self.send(404, {"error": "找不到 Chromium 实例"})
+        if action == "issue":
+            if not gateway_endpoint:
+                return self.send(409, {"error": "网关未启用"})
+            if not 0 < int(self.headers.get("Content-Length", "0")) <= 2048:
+                raise ValueError("请填写服务名称和来源地址")
+            b = self.body()
+            if not isinstance(b, dict):
+                raise ValueError("请填写服务名称和来源地址")
+            with lock:
+                if not (PROFILES / pid / "profile.json").is_file():
+                    raise ValueError("找不到 Chromium 实例")
+                result = grant_store().issue(pid, b.get("name"), b.get("source"))
+            event(pid, "已创建远程 CDP 授权 " + result["id"])
+            return self.send(201, dict(result, endpoint=gateway_endpoint, grants=grants.list(pid),
+                                       url="ws" + gateway_endpoint[4:] + "/connect/" + result["token"]))
+        # Revocation has its own lock and must not wait for a slow Docker lifecycle operation.
+        store = grants
+        if store is None and (action or (PROFILES / pid / "cdp-grants.json").exists()):
+            store = grant_store()
+        if action:
+            store.revoke(pid, action)
+            event(pid, "已撤销远程 CDP 授权 " + action)
+        return self.send(200, dict(endpoint=gateway_endpoint, error=gateway_error,
+                                   grants=store.list(pid) if store else []))
+
     def do_GET(self):
         if self.path.startswith("/v/"):
             return self.proxy()
@@ -956,6 +1064,12 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/healthz":
             return self.send(200, {"status": "ok"})
+        remote = re.fullmatch(r"/api/profiles/([a-f0-9]{8})/remote", path)
+        if remote:
+            try:
+                return self.remote_access(remote[1])
+            except (OSError, ValueError):
+                return self.send(503, {"error": "读取授权文件失败"})
         if path == "/api/events":
             with events_lock:
                 rows = list(events)
@@ -995,7 +1109,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, (DIR / "static" / "index.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/api/profiles":
             run = running_ids()
-            return self.send(200, {"local": LOCAL, "local_client": self.is_local(), "watch": WATCH,
+            local = self.is_local()
+            status = "on" if gateway_endpoint else "error" if gateway_error else "off"
+            return self.send(200, {"local": LOCAL, "local_client": local, "watch": WATCH,
+                                   "gateway": status if local else None,
+                                   "remote": grants.counts() if local and gateway_endpoint and grants else {},
                                    "image_update": image_check.get("available", False),
                                    "profiles": [{**p, "running": p["id"] in run, "locked": box_locked(p["id"]),
                                                  "health": health.get(p["id"], {}).copy()}
@@ -1027,6 +1145,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.guard():
             return
         try:
+            remote = re.fullmatch(r"/api/profiles/([a-f0-9]{8})/remote/(issue|[a-f0-9]{16}/revoke)", self.path)
+            if remote:
+                return self.remote_access(remote[1], remote[2].split("/")[0])
             op = re.fullmatch(r"/api/images/(check|pull|pin|previous|unlock|schedule)", self.path)
             backup = re.fullmatch(r"/api/backups/([a-f0-9]{16})/(restore|delete)", self.path)
             snapshot = re.fullmatch(r"/api/profiles/([a-f0-9]{8})/backup", self.path)
@@ -1195,6 +1316,7 @@ if __name__ == "__main__":
         PROFILES.mkdir(parents=True, exist_ok=True)
         SHARED.mkdir(parents=True, exist_ok=True)
         server = ThreadingHTTPServer((BIND, PORT), Handler)
+        launch_gateway()
         load_image_check()
         print(f"z-chromium on http://{BIND}:{PORT}", flush=True)
         if os.environ.get("Z_RESTORE", "1") == "1":

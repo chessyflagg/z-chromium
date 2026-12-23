@@ -20,6 +20,7 @@ class ManagerTests(unittest.TestCase):
         (self.root / self.pid).mkdir()
         config = patch.multiple(app, DATA=self.root, PROFILES=self.root, SHARED=self.root / "shared",
                                 health={}, stats_cache=None, image_timer=None, image_check={"utc": ""},
+                                grants=None, gateway_bind="", gateway_port=None, gateway_endpoint="", gateway_error="",
                                 PORT=8790, PASSWORD="", LOCAL=True, FIRST_PORT=25300)
         config.start()
         self.addCleanup(config.stop)
@@ -200,11 +201,14 @@ class ManagerTests(unittest.TestCase):
         self.mock("port_free", return_value=True)
         self.mock("in_image")
         (self.root / self.pid / "password.json").write_text("dummy")
+        app.grant_store().issue(self.pid, "test", "127.0.0.1")
         key = app.backup_profile(self.pid)["id"]
+        self.assertFalse((self.root / "backups" / key / "cdp-grants.json").exists())
         copy = app.backup_action(key, "restore")
         self.assertNotEqual(copy["id"], self.pid)
         self.assertNotEqual(copy["ports"], self.profile["ports"])
         self.assertTrue(app.box_locked(copy["id"]))
+        self.assertFalse((self.root / copy["id"] / "cdp-grants.json").exists())
         self.assertFalse((self.root / copy["id"] / ".restore").exists())
         app.backup_action(key, "delete")
         self.assertEqual(app.backups(), [])
@@ -300,6 +304,73 @@ class ManagerTests(unittest.TestCase):
                 self.assertEqual(app.cdp_ready(25301), expected)
             r.status = 302
             self.assertFalse(app.cdp_ready(25301))
+
+    def test_disabled_gateway_and_port_conflict(self):
+        with patch.object(app.threading, "Thread") as thread:
+            app.launch_gateway()
+            thread.assert_not_called()
+            self.assertIsNone(app.grants)
+            app.gateway_bind = "127.0.0.1"
+            app.launch_gateway()
+            self.assertIn("管理密码", app.gateway_error)
+            with patch.dict(app.os.environ, Z_CDP_PORT="25301"):
+                app.PASSWORD = "dummy"
+                app.launch_gateway()
+                self.assertIn("冲突", app.gateway_error)
+            thread.assert_not_called()
+        self.mock("port_free", return_value=True)
+        app.gateway_port = 25302
+        self.assertEqual(app.alloc_ports(2), [25303, 25304])
+        with self.assertRaises(app.PortConflict):
+            app.configure({}, {"ports": {"view": 25302, "cdp": 25303}})
+
+    def test_remote_requires_matching_container_and_port(self):
+        discover = self.mock("discovery", return_value={"Browser": "test"})
+        mapping = '[{"HostIp":"127.0.0.1","HostPort":"25301"}]'
+        for result in ["00000000 " + mapping, self.pid + " null", self.pid + " " + mapping.replace("25301", "25302")]:
+            self.docker.return_value = result
+            self.assertEqual(app.remote_target(self.pid), (None, {}))
+        discover.assert_not_called()
+        self.docker.return_value = self.pid + " " + mapping
+        self.assertEqual(app.remote_target(self.pid), (25301, {"Browser": "test"}))
+        discover.assert_called_once_with(25301)
+
+    def test_remote_api(self):
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        csrf = {"X-EndlessChrome": "1"}
+        body = {"name": "test provider", "source": "192.0.2.1"}
+
+        def request(action="", headers=csrf, data=body):
+            conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                conn.request("POST" if action else "GET", f"/api/profiles/{self.pid}/remote" + action,
+                             json.dumps(data) if action else None, headers)
+                response = conn.getresponse()
+                return response.status, json.loads(response.read() or b"{}")
+            finally:
+                conn.close()
+
+        self.assertEqual(request("/issue")[0], 409)
+        app.gateway_endpoint = "https://gateway.test:9443"
+        self.assertEqual(request("/issue", {})[0], 403)
+        for suffix in ["", "/issue"]:
+            self.assertEqual(request(suffix, {**csrf, "Forwarded": "for=test"})[0], 403)
+        with patch.object(app, "PASSWORD", "test"):
+            self.assertEqual(request("/issue")[0], 401)
+        self.assertEqual(request("/issue", data={})[0], 400)
+        code, issued = request("/issue")
+        self.assertEqual(code, 201)
+        self.assertEqual(issued["url"], "wss://gateway.test:9443/connect/" + issued["token"])
+        listing = request()[1]
+        self.assertEqual(listing["grants"][0]["id"], issued["id"])
+        self.assertNotIn(issued["token"], str([listing, app.events, app.load(self.pid)]))
+        self.assertEqual(request("/" + issued["id"] + "/revoke", {})[0], 403)
+        with app.lock:
+            self.assertEqual(request("/" + issued["id"] + "/revoke")[1]["grants"], [])
+        self.docker.assert_not_called()
 
     def test_http(self):
         self.mock("running_ids", return_value=set())

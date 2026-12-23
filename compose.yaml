@@ -22,6 +22,9 @@ services:
       Z_FIRST_PORT: "${Z_FIRST_PORT:-23100}"
       Z_RESTORE: "${Z_RESTORE:-1}"
       Z_WATCH_INTERVAL: "${Z_WATCH_INTERVAL:-60}"
+      Z_CDP_BIND: "${Z_CDP_BIND:-}"
+      Z_CDP_HOST: "${Z_CDP_HOST:-}"
+      Z_CDP_PORT: "${Z_CDP_PORT:-9443}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - type: bind
