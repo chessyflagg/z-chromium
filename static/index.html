@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -83,55 +83,116 @@
            padding: 10px 16px; border-radius: 10px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
   #toast.show { opacity: 1; }
   @media (max-width: 520px) { header, main { padding-left: 16px; padding-right: 16px; } }
+  [hidden] {display:none!important}
+  :root {--accent:#1264d8;--bg:#f3f6fa;--raise:#f2f6fb;--line:#dfe6ee;--muted:#53667e;--text:#182a42}
+  @media(prefers-color-scheme:dark){:root{--accent:#3877d4;--bg:#10151e;--raise:#202a38;--text:#e5ecf7;--line:#313e50;--muted:#a5b5ca}}
+  header {padding-top:32px;gap:10px}
+  h1 {display:flex;align-items:center;gap:10px}
+  h1::before {content:'Z';font-size:19px;font-weight:800;text-align:center;line-height:32px;width:32px;border-radius:9px;color:white;background:var(--accent)}
+  .sub {margin-top:6px;font-size:13px}
+  .tools {max-width:1200px;margin:0 auto 22px;padding:0 24px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .tools input[type=text]{flex:1;min-width:150px;max-width:380px;background:var(--card)}
+  .tools label {display:flex;align-items:center}
+  .tools span {color:var(--muted);font-size:13px}
+  button {font-size:14px;font-weight:500}
+  input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0}
+  .card {align-content:start;min-width:0;padding:18px;gap:12px}
+  .card:has(.pick:checked){border-color:var(--accent)}
+  .card .cdp {display:flex;justify-content:space-between;align-items:center;padding:10px 12px;font:13px ui-monospace,monospace}
+  .cdp::after {content:"复制";font:13px system-ui;color:var(--muted)}
+  .menu {min-width:185px;max-height:min(460px,65vh);overflow:auto}
+  .menu button {min-height:36px}
+  .limits,.entry {display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .limits>* {flex:1;min-width:110px}
+  .entry {padding:12px 0;border-bottom:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}
+  .entry span {flex:1;min-width:110px}
+  .metrics {font-size:13px;color:var(--muted);line-height:1.75;overflow-wrap:anywhere}
+  .metrics:empty {display:none}
+  .entry small {display:block;color:var(--muted)}
+  .danger {color:var(--danger)}
+  dialog {max-height:88dvh;overflow:auto}
+  dialog p {font-size:13px;color:var(--muted)}
+  input[type=number],input[type=password],input[type=time],select {font:inherit;border:1px solid var(--line);border-radius:9px;padding:8px;color:var(--text);background:var(--card);min-width:0;width:100%}
+  #images.update {border-color:var(--accent);font-weight:600}
+  #advanced {display:grid;gap:12px}
+  #toast {z-index:20;max-width:min(92vw,600px);overflow-wrap:anywhere}
+  #panel-content {white-space:pre-line;overflow-wrap:anywhere}
+  @media(max-width:600px){.tools{padding:0 16px}header>div:first-child{width:100%}header .grow{display:none}header button{flex:auto;padding:7px 9px}.tools input[type=text]{max-width:none;width:100%}.top{gap:8px}.card{padding:14px}}
 </style>
 </head>
 <body>
 <header>
   <div>
     <h1>z-chromium</h1>
-    <div class="sub" id="summary">Loading…</div>
+    <div class="sub" id="summary">正在加载…</div>
   </div>
   <div class="grow"></div>
-  <button class="primary" id="new">+ New profile</button>
+  <button id="sample">资源采样</button>
+  <label style="display:flex;align-items:center"><input type="checkbox" id="live">每 20 秒采样</label>
+  <button id="images">内核版本</button>
+  <button id="backups" hidden>备份恢复</button>
+  <button id="events">运行日志</button>
+  <button class="primary" id="new">＋ 新建实例</button>
 </header>
+<div class="tools">
+  <input id="search" type="text" aria-label="搜索实例" placeholder="搜索名称、分组或端口">
+  <label><input type="checkbox" id="all">全选当前</label>
+  <span id="picked"></span>
+  <button data-batch="start">启动</button><button data-batch="stop">停止</button><button data-batch="restart">逐个重启</button>
+  <span id="disk"></span>
+</div>
+<dialog id="panel"><div class="entry"><span id="panel-title"></span><button onclick="this.closest('dialog').close()">关闭</button></div>
+  <div id="panel-content"></div><p id="panel-msg" role="status"></p></dialog>
 <main id="grid"></main>
 
 <dialog id="dlg">
   <form method="dialog" id="form">
     <h2 id="dlg-title"></h2>
-    <div class="field" id="f-kind-field">Type
+    <div class="field" id="f-kind-field">实例类型
       <div class="kinds">
         <label class="kind"><input type="radio" name="kind" value="browser" checked>
-          <b>Browser</b><span>One Chromium window. Light, about 400 MB.</span></label>
+          <b>浏览器</b><span>独立 Chromium 与网页桌面</span></label>
         <label class="kind"><input type="radio" name="kind" value="os">
-          <b>Full OS</b><span>A whole Ubuntu desktop with apps. About 300 MB idle.</span></label>
+          <b>Linux 桌面</b><span>Ubuntu 桌面与应用（实验功能）</span></label>
         <label class="kind"><input type="radio" name="kind" value="android">
-          <b>Android</b><span>An Android 14 phone. Heavy, about 6 GB. Several people can control it at once.</span></label>
+          <b>Android</b><span>Android 14 模拟器，需 KVM（实验功能）</span></label>
         <label class="kind"><input type="radio" name="kind" value="windows">
-          <b>Windows</b><span>A Windows 11 PC. Heaviest: 4 GB RAM, up to 64 GB disk. First start installs it (~20 min).</span></label>
+          <b>Windows</b><span>Windows 11，需 KVM，磁盘最高 64 GB（实验功能）</span></label>
       </div>
     </div>
-    <label>Name <input type="text" id="f-name" required maxlength="60" autocomplete="off"></label>
-    <label>Colour <input type="color" id="f-color"></label>
-    <div class="field" id="f-icon-field">Icon
+    <label>名称 <input type="text" id="f-name" required maxlength="60" autocomplete="off"></label>
+    <label>颜色 <input type="color" id="f-color"></label>
+    <div id="advanced">
+      <label>分组<input type="text" maxlength="40" id="group"></label>
+      <div class="limits">
+        <label>CPU 核数上限<input type="number" id="cpus" min="0" max="1024" step="0.1" placeholder="不限"></label>
+        <label>内存上限 (MiB)<input type="number" id="memory" min="0" step="1" placeholder="不限"></label>
+      </div>
+      <div class="limits">
+        <label>桌面端口<input type="number" id="view" min="1024" max="65535" placeholder="自动分配"></label>
+        <label>CDP 端口<input type="number" id="cdp" min="1024" max="65535" placeholder="自动分配"></label>
+      </div>
+      <label>代理地址 · 不含账号密码<input type="text" id="proxy" placeholder="socks5://proxy.example:1080"></label>
+      <div class="hint">上限留空或填 0 表示不限。端口需成对填写，仅在停止后可改。资源限制和代理在下次启动时生效。</div>
+    </div>
+    <div class="field" id="f-icon-field">图标
       <div class="icon-row">
-        <img id="f-preview" alt="Icon preview">
-        <button type="button" id="f-upload">Upload image…</button>
-        <button type="button" id="f-remove">Use letters</button>
+        <img id="f-preview" alt="预览">
+        <button type="button" id="f-upload">上传图片</button>
+        <button type="button" id="f-remove">使用首字</button>
         <input type="file" id="f-file" accept="image/*" hidden>
       </div>
     </div>
-    <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok" id="f-ok"></button></div>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok" id="f-ok"></button></div>
   </form>
 </dialog>
 <dialog id="pwdlg">
   <form method="dialog">
-    <h2>Box password</h2>
-    <p class="hint" style="margin:0">Anyone opening this box from another device or through a tunnel must enter it.
-      On this computer it opens without asking.</p>
-    <label>New password <input type="password" id="pw-input" autocomplete="new-password"></label>
-    <div class="actions"><button value="remove" id="pw-remove" formnovalidate>Remove password</button>
-      <button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
+    <h2>实例密码</h2>
+    <p class="hint" style="margin:0">保护远程桌面访问。本机请求免密，CDP 端口需单独保护。</p>
+    <label>新密码 <input type="password" id="pw-input" autocomplete="new-password"></label>
+    <div class="actions"><button value="remove" id="pw-remove" formnovalidate>移除密码</button>
+      <button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">保存</button></div>
   </form>
 </dialog>
 <div id="toast" role="status"></div>
@@ -150,9 +211,9 @@ const ICONS = {
   trash: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
 };
 const FOLDER_HELP = {
-  Downloads: "This profile's downloads, as a normal folder on this computer",
-  Documents: "This profile's Documents folder, as a normal folder on this computer",
-  Shared: "One folder shared by every profile, handy for moving files between them",
+  Downloads: "打开下载目录",
+  Documents: "打开文档目录",
+  Shared: "公共文件夹",
 };
 const grid = document.getElementById("grid"), dlg = document.getElementById("dlg"), toastEl = document.getElementById("toast");
 let profiles = [], busy = new Set(), openMenu = null, localClient = false;
@@ -172,55 +233,88 @@ async function api(path, method = "GET", body) {
   return data;
 }
 
+const picked = new Set();
+let samples = {}, sampling = false, batchBusy = false;
+const browser = p => (p.kind || "browser") === "browser";
+function visible() {
+  const q = $("search").value.trim().toLowerCase();
+  return profiles.filter(p => [p.name, p.group, p.ports.view, p.ports.cdp].join(" ").toLowerCase().includes(q));
+}
 async function refresh() {
-  try { ({ profiles, local_client: localClient } = await api("/api/profiles")); } catch (e) { return toast(e.message); }
-  const on = profiles.filter(p => p.running).length;
-  document.getElementById("summary").textContent =
-    `${profiles.length} profile${profiles.length === 1 ? "" : "s"} · ${on} running`;
-  render();
+  try {
+    const data = await api("/api/profiles");
+    profiles = data.profiles;
+    $("images").textContent = data.image_update ? "内核版本 · 有更新" : "内核版本";
+    $("images").classList.toggle("update", !!data.image_update);
+    localClient = data.local_client;
+    $("backups").hidden = !localClient;
+    for (const id of picked) if (!profiles.some(p => p.id === id)) picked.delete(id);
+    $("summary").textContent = `共 ${profiles.length} 个实例 · ${profiles.filter(p => p.running).length} 个运行中 · ${data.watch ? "每 " + data.watch + " 秒巡检" : "巡检关闭"}`;
+    render();
+  } catch (e) { toast(e.message); }
 }
 
 function render() {
-  if (!profiles.length) {
-    grid.innerHTML = `<div class="empty">No profiles yet. Each profile is its own isolated Chromium with its own logins,
-      extensions and folders.<br><br><button class="primary" onclick="openDialog('new')">Create your first profile</button></div>`;
+  const list = visible();
+  $("picked").textContent = "已选 " + picked.size;
+  $("all").checked = !!list.length && list.every(p => picked.has(p.id));
+  document.querySelectorAll("[data-batch]").forEach(btn => btn.disabled = batchBusy || !picked.size || busy.size > 0);
+  if (!list.length) {
+    grid.innerHTML = profiles.length ? '<div class="empty">没有符合条件的实例</div>' :
+      '<div class="empty">创建独立的 Chromium，分别保存登录状态、扩展和下载。<br><br><button class="primary" onclick="openDialog(\'new\')">新建第一个实例</button></div>';
     return;
   }
-  grid.replaceChildren(...profiles.map(card));
+  grid.replaceChildren(...list.map(card));
 }
 
 function card(p) {
   const el = document.createElement("div"), b = busy.has(p.id);
   el.className = "card";
   el.innerHTML = `
-    <div class="top">
+    <div class="top"><input type="checkbox" class="pick" aria-label="选择实例">
       <img class="avatar" src="${iconUrl(p)}" alt="">
       <div class="who">
         <div class="name"></div>
-        <div class="status ${p.running ? "on" : ""}"><span class="dot"></span>${b ? "Working…" : p.running ? "Running" : "Stopped"} · ${{ os: "Full OS", android: "Android", windows: "Windows" }[p.kind] || "Browser"}${p.tor ? " · 🧅 Tor" : ""}${p.locked ? " · 🔒 Locked" : ""}</div>
+        <div class="status ${p.running ? "on" : ""}"><span class="dot"></span>${b ? "处理中…" : p.running ? "运行中" : "已停止"} · ${{ os: "Linux 桌面", android: "Android", windows: "Windows" }[p.kind] || "浏览器"}${p.tor ? " · 🧅 Tor" : ""}${p.locked ? " · 已锁定" : ""}</div>
       </div>
-      <button class="gear" aria-label="Profile settings" aria-haspopup="menu" aria-expanded="${openMenu === p.id}">${ICONS.gear}</button>
+      <button class="gear" aria-label="实例设置" aria-haspopup="menu" aria-expanded="${openMenu === p.id}">${ICONS.gear}</button>
     </div>
-    <button class="primary open">Open</button>
-    ${(p.kind || "browser") === "browser" ? '<button class="cdp folder" title="Copy the Docker host loopback address"></button>' : ""}
-    ${p.kind === "android" ? `<div class="hint">Install apps from the ⚙ menu, or deploy from Android Studio after
-      <code>adb connect 127.0.0.1:${p.ports.cdp}</code> on this computer. Phone storage stays inside the box; Clone and Delete include it.</div>`
-    : p.kind === "windows" ? `<div class="hint">The first start downloads and installs Windows 11 (about 20 minutes); progress shows in the box.
-      Windows storage stays inside the box; Clone and Delete include it.</div>` : `<div class="folders-label">Folders</div>
+    <div class="metrics"></div><button class="primary open">打开桌面</button>
+    ${(p.kind || "browser") === "browser" ? '<button class="cdp folder" title="复制服务器回环地址"></button>' : ""}
+    ${p.kind === "android" ? `<div class="hint">可从菜单安装 APK，或使用 <code>adb connect 127.0.0.1:${p.ports.cdp}</code></div>`
+    : p.kind === "windows" ? `<div class="hint">首次安装约需 20 分钟，打开桌面查看进度。</div>` : `<div class="folders-label">文件夹</div>
     <div class="folders">${["Downloads", "Documents", "Shared"].map(f =>
-      `<button class="folder" data-f="${f}" title="${FOLDER_HELP[f]}">${ICONS.folder}${f}</button>`).join("")}</div>
-    <div class="hint">Shared is the same folder in every profile.</div>`}
+      `<button class="folder" data-f="${f}" title="${FOLDER_HELP[f]}">${ICONS.folder}${({Downloads:"下载",Documents:"文档",Shared:"共享"})[f]}</button>`).join("")}</div>
+    <div class="hint">共享目录对全部实例可见。</div>`}
     ${openMenu === p.id ? `<div class="menu" role="menu">
-      <button role="menuitem" data-a="${p.running ? "stop" : "start"}">${p.running ? ICONS.stop + "Stop" : ICONS.play + "Start"}</button>
-      <button role="menuitem" data-a="edit">${ICONS.edit}Edit name, colour & icon</button>
-      <button role="menuitem" data-a="clone">${ICONS.clone}Clone</button>
-      ${(p.kind || "browser") === "browser" ? `<button role="menuitem" data-a="tor">🧅 ${p.tor ? "Stop using Tor" : "Browse through Tor"}</button>` : ""}
-      ${p.kind === "android" ? `<button role="menuitem" data-a="apk">${ICONS.apk}Install app (APK)…</button>` : ""}
-      <button role="menuitem" data-a="share">${ICONS.eye}Copy watch link</button>
-      ${localClient ? `<button role="menuitem" data-a="password">${ICONS.lock}${p.locked ? "Change box password" : "Set box password"}</button>` : ""}
+      <button role="menuitem" data-a="${p.running ? "stop" : "start"}">${p.running ? ICONS.stop + "停止" : ICONS.play + "启动"}</button>
+      ${browser(p) && p.running ? '<button role="menuitem" data-a="version">查看内核版本</button>' : ""}
+      ${browser(p) && localClient && !p.running ? '<button role="menuitem" data-a="backup">备份到本机</button>' : ""}
+      <button role="menuitem" data-a="edit">${ICONS.edit}编辑配置</button>
+      <button role="menuitem" data-a="clone">${ICONS.clone}克隆</button>
+      ${(p.kind || "browser") === "browser" ? `<button role="menuitem" data-a="tor">🧅 ${p.tor ? "关闭 Tor" : "启用 Tor"}</button>` : ""}
+      ${p.kind === "android" ? `<button role="menuitem" data-a="apk">${ICONS.apk}安装应用 (APK)…</button>` : ""}
+      <button role="menuitem" data-a="share">${ICONS.eye}复制只读观看链接</button>
+      ${localClient ? `<button role="menuitem" data-a="password">${ICONS.lock}${p.locked ? "修改实例密码" : "设置实例密码"}</button>` : ""}
       <hr>
-      <button role="menuitem" class="danger" data-a="delete">${ICONS.trash}Delete</button>
+      <button role="menuitem" class="danger" data-a="delete">${ICONS.trash}删除</button>
     </div>` : ""}`;
+  const pick = el.querySelector(".pick");
+  pick.checked = picked.has(p.id);
+  pick.disabled = batchBusy || b;
+  pick.onchange = () => { if (pick.checked) picked.add(p.id); else picked.delete(p.id); render(); };
+  const h = p.health || {}, m = samples[p.id];
+  if (!p.running && h.attempts && openMenu === p.id) {
+    const cancel = document.createElement("button");
+    cancel.dataset.a = "stop";
+    cancel.textContent = "取消自动恢复";
+    el.querySelector(".menu").prepend(cancel);
+  }
+  el.querySelector(".metrics").textContent = [
+    p.group, p.proxy && "代理已配置", p.cpus && p.cpus + " 核上限", p.memory && p.memory + " MiB 上限",
+    h.status, h.attempts && ("重试 " + h.attempts + "/3" + (h.attempts >= 3 ? " · 已暂停" : "")),
+    p.running && m && ("CPU " + m.cpu + " · 内存 " + m.memory)
+  ].filter(Boolean).join(" · ");
   el.querySelector(".name").textContent = el.querySelector(".name").title = p.name;
   el.querySelectorAll("button").forEach(btn => btn.disabled = b);
   el.querySelector(".open").onclick = () => window.open(`/p/${p.id}/`, `ec-${p.id}`);
@@ -229,12 +323,12 @@ function card(p) {
   const cdp = el.querySelector(".cdp");
   if (cdp) {
     const url = "http://127.0.0.1:" + Number(p.ports.cdp);
-    cdp.textContent = "Copy CDP · " + url;
+    cdp.textContent = "CDP  " + url;
     cdp.onclick = async () => {
       try {
         await navigator.clipboard.writeText(url);
-        toast("Copied Docker host CDP address");
-      } catch { window.prompt("Docker host CDP address", url); }
+        toast("已复制宿主机 CDP 地址");
+      } catch { window.prompt("宿主机 CDP 地址", url); }
     };
   }
   el.querySelectorAll(".folder[data-f]").forEach(btn =>
@@ -248,18 +342,28 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && openMenu) 
 
 async function act(p, a) {
   if (a === "edit" || a === "clone") return openDialog(a, p);
+  if (a === "version" || a === "backup") {
+    if (a === "backup" && !confirm("将实例连同登录数据复制到服务器的备份目录？请预留足够的磁盘空间。")) return;
+    busy.add(p.id); render();
+    try {
+      const r = await api("/api/profiles/" + p.id + "/" + a, a === "backup" ? "POST" : "GET");
+      toast(a === "backup" ? "备份完成" : r.version);
+    } catch (e) { toast(e.message); }
+    finally { busy.delete(p.id); refresh(); }
+    return;
+  }
   if (a === "apk") {
     const input = Object.assign(document.createElement("input"), { type: "file", accept: ".apk" });
     input.onchange = async () => {
       const file = input.files[0];
       if (!file) return;
       busy.add(p.id); render();
-      toast(`Installing ${file.name} on ${p.name}…`);
+      toast(`正在为 ${p.name} 安装 ${file.name}…`);
       try {
         const r = await fetch(`/api/profiles/${p.id}/apk`, { method: "POST", body: file,
                                 headers: { "X-EndlessChrome": "1", "Content-Type": "application/vnd.android.package-archive" } });
         const d = await r.json();
-        toast(r.ok ? `${file.name} installed on ${p.name}` : `Install failed: ${d.error}`);
+        toast(r.ok ? `${p.name} 已安装 ${file.name}` : `安装失败，${d.error}`);
       } catch (e) { toast(e.message); }
       busy.delete(p.id); refresh();
     };
@@ -273,7 +377,7 @@ async function act(p, a) {
   }
   if (a === "share") {
     const link = `${location.origin}/p/${p.id}/?watch`;
-    return navigator.clipboard.writeText(link).then(() => toast("Watch link copied: viewers see the screen live but can't control it"),
+    return navigator.clipboard.writeText(link).then(() => toast("已复制只读观看链接"),
                                                     () => toast(link));
   }
   if (a === "tor") {  // Tor is set up when the box boots, so a running box restarts
@@ -281,11 +385,11 @@ async function act(p, a) {
     try {
       await api(`/api/profiles/${p.id}`, "PATCH", { tor: !p.tor });
       if (p.running) { await api(`/api/profiles/${p.id}/stop`, "POST"); await api(`/api/profiles/${p.id}/start`, "POST"); }
-      toast(p.tor ? `${p.name} browses directly again` : `${p.name} now browses through Tor`);
+      toast(p.tor ? `${p.name} 已关闭 Tor` : `${p.name} 已启用 Tor`);
     } catch (e) { toast(e.message); }
     busy.delete(p.id); return refresh();
   }
-  if (a === "delete" && !confirm(`Delete "${p.name}" and everything in it (logins, downloads, documents)?`)) return render();
+  if (a === "delete" && !confirm(`删除「${p.name}」和全部登录数据、下载及文档？`)) return render();
   busy.add(p.id); render();
   try {
     if (a === "delete") await api(`/api/profiles/${p.id}`, "DELETE");
@@ -323,7 +427,7 @@ function showPreview() {
 }
 
 function letterPreview() {
-  const words = $("f-name").value.match(/\w+/g) || ["?"];
+  const words = $("f-name").value.match(/[\p{L}\p{N}_]+/gu) || ["?"];
   const txt = (words[0][0] + (words[1]?.[0] ?? words[0].slice(1, 2))).toUpperCase();
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="${$("f-color").value}"/>` +
               `<text x="256" y="256" dy=".35em" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-weight="700" font-size="220" fill="#fff">${txt}</text></svg>`;
@@ -332,15 +436,25 @@ function letterPreview() {
 
 function openDialog(m, p) {
   mode = m; target = p; iconChange = undefined;
-  const titles = { new: ["New profile", "Create"], edit: ["Edit profile", "Save"], clone: [`Clone "${p?.name}"`, "Clone"] };
+  const titles = { new: ["新建实例", "创建并启动"], edit: ["编辑实例", "保存"], clone: [`克隆「${p?.name}」`, "克隆"] };
   $("dlg-title").textContent = titles[m][0];
   $("f-ok").textContent = titles[m][1];
-  $("f-name").value = m === "edit" ? p.name : m === "clone" ? `${p.name} copy` : "";
+  $("f-name").value = m === "edit" ? p.name : m === "clone" ? `${p.name} 副本` : "";
   $("f-color").value = m === "edit" ? p.color :
     ["#4f7cff", "#ff6b4f", "#22b07d", "#b55cff", "#ffb020", "#ff4f9a", "#14a8c4"][Math.floor(Math.random() * 7)];
   $("f-icon-field").hidden = m === "clone";  // a clone keeps the original's icon
   $("f-kind-field").hidden = m !== "new";    // a profile's type is fixed once created
   if (m === "new") $("form").elements.kind.value = "browser";
+  for (const k of ["cpus","memory","proxy","group"]) $(k).value = m === "edit" ? p[k] || "" : "";
+  for (const k of ["view","cdp"]) {
+    $(k).value = m === "edit" && browser(p) ? p.ports[k] : "";
+    $(k).disabled = !!p?.running;
+  }
+  $("form").onchange = () => {
+    $("advanced").hidden = m === "clone" || (m === "edit" ? !browser(p) : $("form").elements.kind.value !== "browser");
+  };
+  $("form").onchange();
+  dlg.returnValue = "";
   showPreview();
   dlg.showModal();
 }
@@ -352,7 +466,7 @@ $("f-file").onchange = async () => {
   const file = $("f-file").files[0];
   $("f-file").value = "";
   if (!file) return;
-  try { iconChange = await toPngs(file); showPreview(); } catch { toast("Couldn't read that image"); }
+  try { iconChange = await toPngs(file); showPreview(); } catch { toast("无法读取图片"); }
 };
 
 dlg.addEventListener("close", async () => {
@@ -362,15 +476,22 @@ dlg.addEventListener("close", async () => {
   const key = target?.id || "new";
   busy.add(key); render();
   try {
+    const options = $("advanced").hidden ? {} : {
+      cpus: Number($("cpus").value), memory: Number($("memory").value),
+      proxy: $("proxy").value.trim(), group: $("group").value.trim()
+    };
+    if (!$("advanced").hidden && !$("cdp").disabled && ($("cdp").value || $("view").value)) {
+      options.ports = {cdp:Number($("cdp").value),view:Number($("view").value)};
+    }
     let id = target?.id;
-    if (mode === "edit") await api(`/api/profiles/${id}`, "PATCH", { name, color });
+    if (mode === "edit") await api(`/api/profiles/${id}`, "PATCH", { name, color, ...options });
     else {
-      toast(mode === "clone" ? `Cloning ${target.name}…` : `Creating ${name}… (the first of each type downloads its image, 1–3 GB)`);
-      id = (await api("/api/profiles", "POST", { name, color, kind, clone_of: mode === "clone" ? target.id : undefined })).id;
+      toast(mode === "clone" ? `正在克隆 ${target.name}…` : `正在创建 ${name}，首次启动需下载镜像…`);
+      id = (await api("/api/profiles", "POST", { name, color, kind, ...options, clone_of: mode === "clone" ? target.id : undefined })).id;
     }
     if (icon) await api(`/api/profiles/${id}/icon`, "POST", icon);
     if (icon === null) await api(`/api/profiles/${id}/icon`, "DELETE");
-    if (mode !== "edit") toast(`${name} is ready`);
+    if (mode !== "edit") toast(`${name} 已创建`);
   } catch (e) { toast(e.message); }
   busy.delete(key); refresh();
 });
@@ -379,17 +500,181 @@ let pwTarget;
 document.getElementById("pwdlg").addEventListener("close", async e => {
   const d = e.target, v = d.returnValue, pw = document.getElementById("pw-input").value;
   if (v !== "ok" && v !== "remove") return;
-  if (v === "ok" && !pw) return toast("Type a password, or use Remove password");
+  if (v === "ok" && !pw) return toast("请输入密码或选择移除密码");
   try {
     const r = await api(`/api/profiles/${pwTarget.id}/password`, "POST", { password: v === "ok" ? pw : "" });
-    toast(r.locked ? `${pwTarget.name} is locked` : `${pwTarget.name} no longer has a password`);
+    toast(r.locked ? `${pwTarget.name} 已锁定` : `${pwTarget.name} 已移除密码`);
   } catch (err) { toast(err.message); }
   refresh();
 });
 
 $("new").onclick = () => openDialog("new");
+$("search").oninput = () => { picked.clear(); render(); };
+$("all").onchange = () => {
+  for (const p of visible()) $("all").checked ? picked.add(p.id) : picked.delete(p.id);
+  render();
+};
+
+async function sample() {
+  if (sampling) return;
+  sampling = true;
+  $("sample").disabled = true;
+  try {
+    const data = await api("/api/resources");
+    samples = data.samples;
+    $("disk").textContent = "数据盘可用 " + (data.free / 2**30).toFixed(1) + " GiB · 采样于 " + new Date(data.time * 1000).toLocaleTimeString();
+    render();
+  } catch(e) { toast(e.message); }
+  finally { sampling = false; $("sample").disabled = false; }
+}
+$("sample").onclick = sample;
+$("live").onchange = () => { if ($("live").checked) sample(); };
+
+async function batch(action) {
+  const list = profiles.filter(p => picked.has(p.id) && (action === "start" ? !p.running : p.running));
+  if (!list.length) return toast("所选实例无需执行此操作");
+  const verb = {restart:"重启",stop:"停止",start:"启动"}[action];
+  if (!confirm("依次" + verb + " " + list.length + " 个实例？遇到错误将暂停。")) return;
+  batchBusy = true;
+  $("all").disabled = true;
+  list.forEach(p => busy.add(p.id));
+  render();
+  try {
+    for (const p of list) {
+      const base = "/api/profiles/" + p.id;
+      if (action !== "start") await api(base + "/stop", "POST");
+      if (action !== "stop") {
+        await api(base + "/start", "POST");
+        if (browser(p)) {
+          const end = Date.now() + 180000;
+          while (!(await api(base + "/cdp")).ready) {
+            if (Date.now() >= end) throw Error(p.name + " 的 CDP 尚未就绪，批量操作暂停");
+            await new Promise(resolve => setTimeout(resolve, 3000));
+          }
+        }
+      }
+      busy.delete(p.id); picked.delete(p.id);
+      await refresh();
+    }
+    toast("批量操作完成");
+  } catch (e) { toast(e.message); }
+  finally {
+    batchBusy = false;
+    $("all").disabled = false;
+    list.forEach(p => busy.delete(p.id));
+    refresh();
+  }
+}
+document.querySelectorAll("[data-batch]").forEach(btn => btn.onclick = () => batch(btn.dataset.batch));
+
+function entry(title, detail, actions = []) {
+  const row = document.createElement("div");
+  row.className = "entry";
+  const label = document.createElement("span"), note = document.createElement("small");
+  label.textContent = title;
+  note.textContent = detail;
+  label.append(note); row.append(label);
+  for (const [text, fn] of actions) {
+    const button = document.createElement("button");
+    button.textContent = text;
+    button.onclick = fn;
+    row.append(button);
+  }
+  $("panel-content").append(row);
+}
+
+function scheduleControls(state) {
+  const offset = new Date().getTimezoneOffset();
+  const shift = (value, minutes) => {
+    const [h, m] = value.split(":").map(Number);
+    const n = (h*60 + m + minutes + 1440) % 1440;
+    return String(Math.floor(n/60)).padStart(2, "0") + ":" + String(n%60).padStart(2, "0");
+  };
+  const local = state.utc ? shift(state.utc, -offset) : "";
+  entry(local ? "每天 " + local + " 检查更新" : "每日检查已关闭",
+        local ? "当前浏览器时间，固定为 " + state.utc + " UTC" : "启用后仅检查，不下载或重启");
+  if (state.checked) {
+    const outcome = state.failed ? "上次检查失败" : state.available ? "发现可用镜像" : "本地镜像与仓库一致";
+    entry(outcome, new Date(state.checked * 1000).toLocaleString());
+  }
+  if (!localClient) return;
+  const form = document.createElement("form");
+  form.className = "entry";
+  form.innerHTML = '<label>检查时间（浏览器本地时间）<input type="time" required></label>' +
+                   '<button type="submit">保存并启用</button><button type="button">关闭定时检查</button>';
+  const input = form.querySelector("input");
+  input.value = local || "03:00";
+  const disable = form.querySelector('button[type="button"]');
+  disable.hidden = !local;
+  async function save(utc) {
+    if (panelBusy) return;
+    panelBusy = true;
+    try {
+      const saved = await api("/api/images/schedule", "POST", {utc});
+      $("panel-msg").textContent = saved.utc ? "计划已保存" : "定时检查已关闭";
+    } catch (e) {
+      $("panel-msg").textContent = e.message;
+      return;
+    } finally { panelBusy = false; }
+    if ($("panel").open) panel("images");
+  }
+  form.onsubmit = e => { e.preventDefault(); save(shift(input.value, offset)); };
+  disable.onclick = () => save("");
+  $("panel-content").append(form);
+}
+
+let panelBusy = false;
+async function panel(kind, op = "") {
+  if (panelBusy) return;
+  panelBusy = true;
+  const box = $("panel"), content = $("panel-content"), msg = $("panel-msg");
+  $("panel-title").textContent = {events:"运行日志 · 最近 200 条",images:"Chromium 镜像",backups:"本机备份"}[kind];
+  content.replaceChildren();
+  msg.textContent = "正在处理…";
+  if (!box.open) box.showModal();
+  try {
+    const data = await api("/api/" + kind + op, op ? "POST" : "GET");
+    msg.textContent = "";
+    if (kind === "events") {
+      if (!data.length) msg.textContent = "管理端启动后暂无记录";
+      data.forEach(e => entry(e.message, new Date(e.time*1000).toLocaleString() + " · " + (profiles.find(p => p.id === e.id)?.name || e.id)));
+    } else if (kind === "backups") {
+      if (op) { await refresh(); return; }
+      msg.textContent = "停止浏览器后可从实例菜单创建备份。恢复将创建独立的已停止实例，保留原实例。";
+      for (const item of data) {
+        const apply = action => {
+          if (confirm(action === "delete" ? "永久删除这份备份？" : "用这份备份创建新实例？"))
+            panel(kind, "/" + item.id + "/" + action);
+        };
+        entry(item.name, new Date(item.time*1000).toLocaleString(), [["恢复", () => apply("restore")],["删除", () => apply("delete")]]);
+      }
+    } else {
+      const short = id => id ? id.replace("sha256:", "").slice(0,12) : "无";
+      const act = (verb, path) => [verb, () => {
+        if (path === "check" || confirm(verb + "？已运行的实例保持当前版本。")) panel("images", "/" + path);
+      }];
+      entry(data.ref, "本地镜像 " + short(data.current), localClient ? [act("检查更新","check"),act("拉取镜像","pull")] : []);
+      entry(data.pinned ? "已锁定 " + short(data.pinned) : "跟随本地镜像", "上一镜像 " + short(data.previous),
+        localClient ? [act("锁定本地版本","pin"), ...(data.pinned ? [act("解除锁定","unlock")] : []),
+                       ...(data.previous ? [act("回到上一版","previous")] : [])] : []);
+      scheduleControls(data.schedule);
+      if (op) refresh();
+      msg.textContent = "定时检查仅查询镜像仓库。镜像选择对后续启动生效，建议先备份，再逐个重启。实际内核版本可在实例设置菜单查看。";
+    }
+  } catch (e) { msg.textContent = e.message; }
+  finally {
+    panelBusy = false;
+    if (kind === "backups" && op && !msg.textContent) panel("backups");
+  }
+}
+for (const k of ["events","images","backups"]) $(k).onclick = () => panel(k);
 refresh();
-setInterval(() => busy.size || openMenu || dlg.open || refresh(), 5000);
+setInterval(() => {
+  if (!document.hidden && !busy.size && !openMenu && !document.querySelector("dialog[open]")) {
+    refresh();
+    if ($("live").checked) sample();
+  }
+}, 20000);
 </script>
 </body>
 </html>

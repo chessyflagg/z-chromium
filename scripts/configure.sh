@@ -33,5 +33,6 @@ ENDLESS_PASSWORD=$password
 ENDLESS_PORT=8790
 Z_FIRST_PORT=23100
 Z_RESTORE=1
+Z_WATCH_INTERVAL=60
 EOF
 echo "Configuration saved in .env (mode 600). Keep the password private."

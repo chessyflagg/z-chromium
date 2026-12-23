@@ -18,7 +18,8 @@ class ManagerTests(unittest.TestCase):
         self.profile = dict(id=self.pid, name="test", kind="browser", created=1,
                             ports={"view": 25300, "cdp": 25301})
         (self.root / self.pid).mkdir()
-        config = patch.multiple(app, PROFILES=self.root, SHARED=self.root / "shared",
+        config = patch.multiple(app, DATA=self.root, PROFILES=self.root, SHARED=self.root / "shared",
+                                health={}, stats_cache=None, image_timer=None, image_check={"utc": ""},
                                 PORT=8790, PASSWORD="", LOCAL=True, FIRST_PORT=25300)
         config.start()
         self.addCleanup(config.stop)
@@ -33,6 +34,181 @@ class ManagerTests(unittest.TestCase):
     def test_allocate_skips_reserved(self):
         self.mock("port_free", side_effect=lambda port: port != 25302)
         self.assertEqual(app.alloc_ports(2), [25303, 25304])
+
+    def test_limits_proxy_and_validation(self):
+        p = self.profile
+        app.configure(p, dict(cpus=0.75, memory=768, proxy="socks5://proxy.test:9999", group="g"))
+        app.save(p)
+        with patch.object(app.socket.socket, "connect_ex", return_value=1):
+            app._launch(self.pid)
+        args = self.docker.call_args.args
+        self.assertIn("0.75", args)
+        self.assertIn("768m", args)
+        self.assertIn("--proxy-server=socks5://proxy.test:9999", " ".join(args))
+        for b in [dict(cpus=True), dict(cpus=-1), dict(memory=3), dict(memory="512"),
+                  dict(proxy="http://user:pass@proxy.test:80"), dict(tor=True),
+                  dict(proxy="http://host:90 --flag"), dict(proxy="https://example.test:70000")]:
+            with self.assertRaises(ValueError):
+                app.configure(p.copy(), b)
+
+    def test_port_edits_are_explicit_and_stopped_only(self):
+        ports = dict(view=30020, cdp=30021)
+        running = self.mock("running_ids", return_value={self.pid})
+        free = self.mock("port_free", return_value=True)
+        with self.assertRaises(app.PortConflict):
+            app.configure(self.profile, dict(ports=ports))
+        running.return_value = set()
+        for other in [dict(view=8790, cdp=30022), dict(view=30020, cdp=30020)]:
+            with self.assertRaises((ValueError, app.PortConflict)):
+                app.configure(self.profile, dict(ports=other))
+        free.return_value = False
+        with self.assertRaises(app.PortConflict):
+            app.configure(self.profile, dict(ports=ports))
+        free.return_value = True
+        app.configure(self.profile, dict(ports=ports))
+        self.assertEqual(self.profile["ports"], ports)
+
+    def test_watch_idle_cancel_and_bounded_retry(self):
+        run = self.mock("running_ids", return_value=set())
+        app.watch_once()
+        run.assert_not_called()
+        (self.root / self.pid / ".restore").touch()
+        launch = self.mock("_launch", side_effect=app.PortConflict("busy"))
+        for _ in range(5):
+            app.watch_once()
+        self.assertEqual(launch.call_count, 3)
+        self.assertEqual(app.health[self.pid]["status"], "端口冲突")
+        app.stop(self.pid)
+        app.watch_once()
+        self.assertNotIn(self.pid, app.health)
+
+    def test_watch_no_restart_for_slow_cdp(self):
+        self.mock("running_ids", return_value={self.pid})
+        self.mock("cdp_ready", return_value=False)
+        launch = self.mock("_launch")
+        stop = self.mock("_stop")
+        (self.root / self.pid / ".restore").touch()
+        self.docker.return_value = "0"
+        for _ in range(4):
+            app.watch_once()
+        stop.assert_not_called()
+        launch.assert_not_called()
+        self.docker.return_value = "1"
+        app.watch_once()
+        stop.assert_called_once_with(self.pid)
+        launch.assert_called_once_with(self.pid)
+
+    def test_watch_manual_stop_during_probe(self):
+        self.mock("running_ids", return_value={self.pid})
+        self.mock("_stop")
+        self.mock("cdp_ready", side_effect=lambda port: app.stop(self.pid))
+        launch = self.mock("_launch")
+        (self.root / self.pid / ".restore").touch()
+        app.watch_once()
+        launch.assert_not_called()
+        self.assertNotIn(self.pid, app.health)
+
+    def test_stats_filtered_and_shared(self):
+        run = self.mock("running_ids", return_value=set())
+        self.assertFalse(app.resources()["samples"])
+        self.docker.assert_not_called()
+        app.stats_cache = None
+        run.return_value = {self.pid}
+        self.docker.return_value = json.dumps(dict(Name="endless-" + self.pid, CPUPerc="1%", MemUsage="2MiB"))
+        self.assertEqual(app.resources()["samples"][self.pid]["cpu"], "1%")
+        app.resources()
+        self.docker.assert_called_once()
+        self.assertIn("endless-" + self.pid, self.docker.call_args.args)
+
+    def test_image_selection_and_unlock(self):
+        old, new = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+        self.mock("image_id", side_effect=lambda ref: old if ref.endswith(":previous") else new)
+        self.docker.return_value = json.dumps([{"SchemaV2Manifest": None, "OCIManifest": {"config": {"digest": new}}}])
+        self.assertFalse(app.image_action("check")["available"])
+        app.image_action("pin")
+        self.assertEqual(app.image_of(self.profile), new)
+        app.image_action("previous")
+        self.assertEqual(app.image_of(self.profile), old)
+        app.image_action("unlock")
+        self.assertEqual(app.image_of(self.profile), app.KINDS["browser"])
+
+    def test_daily_delay_validation_and_disable(self):
+        self.assertEqual(app.next_check_delay("00:00", 86399.5), 0.5)
+        self.assertEqual(app.next_check_delay("01:15", 4500), 86400)
+        self.assertEqual(app.next_check_delay("19:00", 0), 19 * 3600)
+        with patch.object(app.threading, "Timer") as timer:
+            app.load_image_check()
+            for invalid in [None, 0, "9:15", "24:00", "01:60", "12:30:00"]:
+                with self.assertRaises(ValueError):
+                    app.set_image_schedule(invalid)
+            timer.assert_not_called()
+            app.set_image_schedule("19:00")
+            timer.return_value.start.assert_called_once()
+            app.image_check = {}
+            app.load_image_check()
+            self.assertEqual(app.image_check["utc"], "19:00")
+            app.set_image_schedule("")
+            self.assertIsNone(app.image_timer)
+            app.load_image_check()
+            self.assertIsNone(app.image_timer)
+            app.scheduled_image_check()
+        self.docker.assert_not_called()
+
+    def test_timer_only_checks_and_rearms_after_failure(self):
+        self.mock("image_id", return_value="local")
+        self.docker.side_effect = [RuntimeError("offline"), '{"config":{"digest":"new"}}']
+        with patch.object(app.threading, "Timer") as timer:
+            app.set_image_schedule("19:00")
+            with patch.object(app.threading, "current_thread", return_value=app.image_timer):
+                app.scheduled_image_check()
+                self.assertTrue(app.image_check["failed"])
+                app.scheduled_image_check()
+            self.assertEqual(timer.return_value.start.call_count, 3)
+            app.load_image_check()
+            self.assertTrue(app.image_check["available"])
+            self.assertNotIn("failed", app.image_check)
+            self.assertEqual(app.image_check["utc"], "19:00")
+        self.assertEqual(self.docker.call_count, 2)
+        for call in self.docker.call_args_list:
+            self.assertEqual(call.args[:2], ("manifest", "inspect"))
+
+    def test_schedule_requires_local_and_csrf(self):
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        def post(headers, body):
+            conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                conn.request("POST", "/api/images/schedule", json.dumps(body), headers)
+                response = conn.getresponse()
+                response.read()
+                return response.status
+            finally:
+                conn.close()
+        csrf = {"X-EndlessChrome": "1"}
+        with patch.object(app.threading, "Timer"):
+            self.assertEqual(post({}, {"utc": ""}), 403)
+            self.assertEqual(post({**csrf, "Forwarded": "for=example"}, {"utc": ""}), 403)
+            self.assertEqual(post(csrf, {}), 400)
+            self.assertEqual(post(csrf, {"utc": "19:00"}), 200)
+            self.assertEqual(app.image_check["utc"], "19:00")
+        self.docker.assert_not_called()
+
+    def test_backup_restore_preserves_lock_and_assigns_new_ports(self):
+        self.mock("running_ids", return_value=set())
+        self.mock("port_free", return_value=True)
+        self.mock("in_image")
+        (self.root / self.pid / "password.json").write_text("dummy")
+        key = app.backup_profile(self.pid)["id"]
+        copy = app.backup_action(key, "restore")
+        self.assertNotEqual(copy["id"], self.pid)
+        self.assertNotEqual(copy["ports"], self.profile["ports"])
+        self.assertTrue(app.box_locked(copy["id"]))
+        self.assertFalse((self.root / copy["id"] / ".restore").exists())
+        app.backup_action(key, "delete")
+        self.assertEqual(app.backups(), [])
+        self.assertEqual(app.load(self.pid), self.profile)
 
     def test_no_silent_port_change(self):
         self.mock("running_ids", return_value=set())

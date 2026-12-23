@@ -10,6 +10,8 @@ Env: ENDLESS_PORT (8790), ENDLESS_DATA (./data), ENDLESS_TZ (e.g. Europe/Berlin)
 import base64, hashlib, hmac, html, http.cookies, json, os, random, re, secrets, shutil, socket, subprocess, sys, threading, time, uuid
 import urllib.request
 import http.client
+from collections import deque
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -41,6 +43,20 @@ FOLDERS = ("Downloads", "Documents", "Shared")
 ICON_SIZES = ("48", "192", "512")  # favicon, app icon, splash/store icon
 PALETTE = ["#4f7cff", "#ff6b4f", "#22b07d", "#b55cff", "#ffb020", "#ff4f9a", "#14a8c4", "#7a8b99"]
 lock = threading.RLock()  # create() restarts a clone source while holding it
+WATCH = int(os.environ.get("Z_WATCH_INTERVAL", "60"))
+if os.environ.get("Z_RESTORE", "1") != "1":
+    WATCH = 0
+if WATCH and WATCH < 15:
+    raise ValueError("Z_WATCH_INTERVAL must be 0 or at least 15 seconds")
+health = {}
+events = deque(maxlen=200)
+events_lock = threading.Lock()
+
+
+def event(pid, message):
+    with events_lock:
+        events.appendleft(dict(time=int(time.time()), id=pid, message=message))
+    print(f"[{pid}] {message}", file=sys.stderr, flush=True)
 
 
 # ---------- profiles (profile.json is the source of truth, docker only says what runs) ----------
@@ -104,6 +120,14 @@ TOR_FLAGS = " --proxy-server=socks5://127.0.0.1:9050 --force-webrtc-ip-handling-
 
 
 def image_of(p):
+    if p.get("kind", "browser") == "browser":
+        try:
+            pinned = (DATA / "image.pin").read_text("ascii").strip()
+        except FileNotFoundError:
+            return KINDS["browser"]
+        if not re.fullmatch("sha256:[0-9a-f]{64}", pinned):
+            raise RuntimeError("锁定的镜像 ID 无效，请重新选择版本")
+        return pinned
     return KINDS[p.get("kind", "browser")]
 
 
@@ -129,28 +153,34 @@ class PortConflict(RuntimeError):
     pass
 
 
-def cdp_ready(port):
+def discovery(port):
     """Check HTTP discovery without following redirects or using system proxies."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
         conn.request("GET", "/json/version")
         r = conn.getresponse()
         if r.status != 200:
-            return False
+            return {}
         data = json.loads(r.read(65536))
-        return isinstance(data, dict) and str(data.get("webSocketDebuggerUrl", "")).startswith(("ws://", "wss://"))
+        return data if isinstance(data, dict) and str(data.get("webSocketDebuggerUrl", "")).startswith(("ws://", "wss://")) else {}
     except (OSError, ValueError, http.client.HTTPException):
-        return False
+        return {}
     finally:
         conn.close()
+
+
+def cdp_ready(port):
+    return bool(discovery(port))
 
 
 def start(pid):
     with lock:
         if pid not in running_ids():
             _launch(pid)
+            event(pid, "已启动")
         if load(pid).get("kind", "browser") == "browser":
             (PROFILES / pid / ".restore").touch()
+            health.pop(pid, None)
 
 
 def restore(delays=(0, 1, 3, 7, 15)):
@@ -169,12 +199,155 @@ def restore(delays=(0, 1, 3, 7, 15)):
                     if (PROFILES / pid / ".restore").exists():
                         start(pid)
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                event(pid, "恢复失败，端口冲突" if isinstance(exc, PortConflict) else "启动恢复失败")
                 print(f"Restore attempt failed for {pid}: {exc}", file=sys.stderr, flush=True)
                 retry.append(pid)
         pending = retry
     if pending:
         print(f"Restore exhausted for {', '.join(pending)}. Check Docker logs and ports.",
               file=sys.stderr, flush=True)
+
+
+def configure(p, b):
+    """Called under lock. Manual port edits are atomic and never move other profiles."""
+    if p.get("kind", "browser") != "browser":
+        return
+    if "group" in b:
+        p["group"] = str(b["group"]).strip()[:40]
+    if "cpus" in b:
+        n = b["cpus"]
+        if type(n) not in (int, float) or not (n == 0 or 0.1 <= n <= 1024):
+            raise ValueError("CPU 上限须为 0 或 0.1 至 1024 核")
+        p["cpus"] = round(n, 3)
+    if "memory" in b:
+        n = b["memory"]
+        if type(n) != int or not (n == 0 or 256 <= n <= 1048576):
+            raise ValueError("内存上限须为 0 或至少 256 MiB 的整数")
+        p["memory"] = n
+    if "proxy" in b:
+        proxy = str(b["proxy"]).strip()
+        if proxy and (not re.fullmatch(r"(?:http|https|socks5)://[a-zA-Z0-9._-]{1,253}:[0-9]{1,5}", proxy)
+                      or not urlsplit(proxy).port):
+            raise ValueError("请填写不含密码的 HTTP、HTTPS 或 SOCKS5 代理地址和端口")
+        p["proxy"] = proxy
+    if "tor" in b and isinstance(b["tor"], bool):
+        p["tor"] = b["tor"]
+    if p.get("proxy") and p.get("tor"):
+        raise ValueError("请先关闭 Tor 或移除代理")
+    if "ports" not in b:
+        return
+    ports = b["ports"]
+    if (not isinstance(ports, dict) or set(ports) != {"view", "cdp"}
+            or any(type(v) != int or not 1024 <= v <= 65535 for v in ports.values())
+            or ports["view"] == ports["cdp"]):
+        raise ValueError("桌面和 CDP 端口须为两个不同的整数，范围 1024 至 65535")
+    if ports == p.get("ports"):
+        return
+    pid = p.get("id")
+    if pid and (pid in running_ids() or (PROFILES / pid / ".restore").exists()):
+        raise PortConflict("请先手动停止实例，再编辑端口")
+    reserved = {v for other in all_profiles() if other["id"] != pid for v in other["ports"].values()}
+    for port in ports.values():
+        if port == PORT or port in reserved or not port_free(port):
+            raise PortConflict(f"端口 {port} 已占用或被保留")
+    p["ports"] = ports
+
+
+def watch_once():
+    with lock:
+        wanted = [p for p in all_profiles() if p.get("kind", "browser") == "browser"
+                  and (PROFILES / p["id"] / ".restore").exists()]
+    if not wanted:
+        return
+    running = running_ids()
+    for p in wanted:
+        pid = p["id"]
+        marker = PROFILES / pid / ".restore"
+        with lock:
+            if not marker.exists():
+                continue
+            state = health.setdefault(pid, dict(failures=0, attempts=0, status="检查中"))
+        # Keep network probes outside the lifecycle lock. A stop/start invalidates state.
+        ok = pid in running and cdp_ready(p["ports"]["cdp"])
+        with lock:
+            if health.get(pid) is not state or not marker.exists():
+                continue
+            if ok:
+                state.update(failures=0, attempts=0, status="CDP 正常")
+                continue
+            state["failures"] += 1
+            if pid in running and state["failures"] < 3:
+                state["status"] = f"等待 CDP · {state['failures']}/3"
+                continue
+            if state["attempts"] >= 3:
+                if state["status"] not in ("端口冲突", "恢复失败"):
+                    state["status"] = "重试已暂停"
+                continue
+            recovering = False
+            try:
+                if pid in running:
+                    # An unresponsive page, DNS timeout or broken forwarder isn't a crash.
+                    result = docker("exec", f"endless-{pid}", "sh", "-c",
+                                    "pgrep -x chromium >/dev/null; echo $?", timeout=10)
+                    if result.strip() != "1":
+                        if state["status"] != "CDP 无响应":
+                            event(pid, "CDP 无响应，保留现有进程")
+                        state["status"] = "CDP 无响应"
+                        continue
+                if pid not in running and pid in running_ids():
+                    continue
+                state["attempts"] += 1
+                recovering = True
+                if pid in running:
+                    _stop(pid)  # keep .restore until explicit stop
+                if not marker.exists():
+                    continue
+                _launch(pid)
+                state.update(failures=0, status="已自动拉起")
+                event(pid, "已自动拉起，等待 CDP")
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                if not recovering:
+                    if state["status"] != "进程状态未知":
+                        event(pid, "无法确认进程状态，保留实例")
+                    state["status"] = "进程状态未知"
+                    continue
+                state["status"] = "端口冲突" if isinstance(exc, PortConflict) else "恢复失败"
+                event(pid, state["status"] + f" · {state['attempts']}/3")
+
+
+def supervise():
+    restore()
+    while WATCH:
+        time.sleep(WATCH)
+        try:
+            watch_once()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            event("manager", "检查失败，下一轮重试")
+
+
+stats_lock = threading.Lock()
+stats_cache = None
+
+
+def resources():
+    global stats_cache
+    with stats_lock:
+        if stats_cache and time.monotonic() - stats_cache[0] < 10:
+            return stats_cache[1]
+        ids = running_ids()
+        rows = {}
+        if ids:  # never query all containers on a shared host
+            raw = docker("stats", "--no-stream", "--format", "{{json .}}",
+                         *(f"endless-{pid}" for pid in sorted(ids)), timeout=20)
+            for line in raw.splitlines():
+                item = json.loads(line)
+                pid = item["Name"].removeprefix("endless-")
+                if pid in ids:
+                    rows[pid] = dict(cpu=item["CPUPerc"], memory=item["MemUsage"])
+        usage = shutil.disk_usage(DATA)
+        data = dict(samples=rows, time=int(time.time()), free=usage.free, total=usage.total)
+        stats_cache = time.monotonic(), data
+        return data
 
 
 def _launch(pid):
@@ -216,10 +389,15 @@ def _launch(pid):
             # viewer's mic -> the box's default source; "demand" asks the browser only while an app in the box records
             "-e", "SELKIES_MICROPHONE_ENABLED=true", "-e", "SELKIES_MICROPHONE_ON_START=demand"]
     if p.get("kind", "browser") == "browser":
+        if p.get("cpus"):
+            args += ["--cpus", str(p["cpus"])]
+        if p.get("memory"):
+            args += ["--memory", f"{p['memory']}m"]
+        proxy = p.get("proxy", "")
         args += ["-p", f"127.0.0.1:{pr['cdp']}:9223",
                  "-v", f"{HOST_ROOT / 'cdp-forward'}:/custom-services.d/cdp-forward:ro",
                  "-e", "CHROME_CLI=--remote-debugging-port=9222 --hide-crash-restore-bubble --restore-last-session"  # tabs come back on every start
-                 + TOR_FLAGS * bool(p.get("tor"))]
+                 + (TOR_FLAGS if p.get("tor") else f" --proxy-server={proxy}" if proxy else "")]
         if p.get("tor"):  # the box installs and runs its own Tor, so each box gets its own circuits
             args += ["-v", f"{HOST_ROOT / 'tor' / 'install'}:/custom-cont-init.d/tor:ro", "-v", f"{HOST_ROOT / 'tor' / 'run'}:/custom-services.d/tor:ro"]
         if (DIR / "policies").is_dir():
@@ -238,8 +416,11 @@ def _launch(pid):
 
 def stop(pid):
     with lock:
-        _stop(pid)
+        # --stop-all may be running in a separate process from the supervisor.
         (PROFILES / pid / ".restore").unlink(missing_ok=True)
+        health.pop(pid, None)
+        _stop(pid)
+        event(pid, "已停止")
 
 
 def _stop(pid):
@@ -258,18 +439,25 @@ def _stop(pid):
             time.sleep(.5)
 
 
-def create(name, color=None, clone_of=None, kind="browser"):
+def create(name, color=None, clone_of=None, kind="browser", settings=None):
     with lock:
         pid = uuid.uuid4().hex[:8]
-        view, cdp = alloc_ports(2)
+        options = {}
+        if kind == "browser" and not clone_of:
+            configure(options, settings or {})
+        ports = options.pop("ports", None)
+        view, cdp = (ports["view"], ports["cdp"]) if ports else alloc_ports(2)
         root = PROFILES / pid
         (root / "home").mkdir(parents=True)
         SHARED.mkdir(parents=True, exist_ok=True)
         p = {"id": pid, "name": name, "color": color or random.choice(PALETTE), "created": time.time(),
-             "ports": {"view": view, "cdp": cdp}, "kind": kind}
+             "ports": {"view": view, "cdp": cdp}, "kind": kind, **options}
         if clone_of:
             src = load(clone_of)
             p["kind"] = src.get("kind", "browser")
+            for key in ("cpus", "memory", "proxy", "group"):
+                if key in src:
+                    p[key] = src[key]
             if src.get("tor"):
                 p["tor"] = True
             if src.get("icon"):
@@ -305,6 +493,7 @@ def create(name, color=None, clone_of=None, kind="browser"):
 def delete(pid):
     with lock:
         _delete(pid)
+        event(pid, "已删除")
 
 
 def _delete(pid):
@@ -313,6 +502,215 @@ def _delete(pid):
     if vols := box_volumes(pid, load(pid).get("kind")):
         docker("volume", "rm", "-f", *[v for v, _ in vols])
     shutil.rmtree(PROFILES / pid)
+
+
+image_lock = threading.RLock()
+image_timer = None
+image_check = {"utc": ""}
+
+
+def valid_check_time(value):
+    if not isinstance(value, str) or (value and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value)):
+        raise ValueError("请用 HH:MM 指定 UTC 时间，留空关闭")
+    return value
+
+
+def next_check_delay(utc, now):
+    hour, minute = map(int, utc.split(":"))
+    return ((hour * 60 + minute) * 60 - now) % 86400 or 86400
+
+
+def arm_image_timer():
+    """Called under image_lock. No polling or sleeping worker when disabled."""
+    global image_timer
+    if image_timer:
+        image_timer.cancel()
+        image_timer = None
+    utc = image_check["utc"]
+    if utc:
+        image_timer = threading.Timer(next_check_delay(utc, time.time()), scheduled_image_check)
+        image_timer.daemon = True
+        image_timer.start()
+
+
+def scheduled_image_check():
+    with image_lock:
+        # A timer can reach this lock after an administrator has replaced it.
+        if threading.current_thread() is not image_timer:
+            return
+        try:
+            image_action("check")
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            event("manager", "定时检查镜像失败，下一次按计划检查")
+        finally:
+            arm_image_timer()
+
+
+def save_image_check(state):
+    global image_check
+    path = DATA / "image-check.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state), "utf8")
+    tmp.replace(path)
+    image_check = state
+
+
+def load_image_check():
+    global image_check
+    path = DATA / "image-check.json"
+    with image_lock:
+        try:
+            state = json.loads(path.read_text("utf8"))
+            if not isinstance(state, dict):
+                raise ValueError()
+            utc = valid_check_time(state.get("utc"))
+            image_check = state if state.get("ref") == KINDS["browser"] else {"utc": utc}
+        except FileNotFoundError:
+            image_check = {"utc": ""}
+        except (ValueError, OSError):
+            image_check = {"utc": ""}
+            event("manager", "无法读取镜像检查设置，定时检查已关闭")
+        arm_image_timer()
+
+
+def set_image_schedule(utc):
+    with image_lock:
+        save_image_check({**image_check, "utc": valid_check_time(utc)})
+        arm_image_timer()
+        event("manager", f"每天 {utc} UTC 检查镜像" if utc else "定时检查镜像已关闭")
+        return image_check.copy()
+
+
+def image_id(ref):
+    try:
+        return docker("image", "inspect", "--format", "{{.Id}}", ref, timeout=15).strip()
+    except RuntimeError as e:
+        if "no such" in str(e).lower():
+            return ""
+        raise
+
+
+def registry_has_update(ref, current):
+    manifest = json.loads(docker("manifest", "inspect", "--verbose", ref, timeout=45))
+    entries = manifest if isinstance(manifest, list) else [manifest]
+    ids = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        item = entry.get("SchemaV2Manifest") or entry.get("OCIManifest") or entry
+        config = item.get("config") if isinstance(item, dict) else None
+        if isinstance(config, dict) and isinstance(config.get("digest"), str) and config["digest"]:
+            ids.add(config["digest"])
+    if not ids:
+        raise ValueError("仓库未提供可比较的镜像摘要")
+    return current not in ids
+
+
+def image_action(action):
+    """Only the configured repository and its own local revisions are selectable."""
+    with image_lock:
+        ref = KINDS["browser"]
+        prefix = "z-chromium-" + hashlib.sha256(str(DATA).encode()).hexdigest()[:12]
+        pin = DATA / "image.pin"
+        result = {}
+        if action == "check":
+            state = dict(utc=image_check["utc"], ref=ref, checked=int(time.time()))
+            try:
+                current = image_id(ref)
+                result["available"] = registry_has_update(ref, current)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                save_image_check({**state, "failed": True})
+                raise
+            save_image_check({**state, **result})
+            event("manager", "发现可用镜像" if result["available"] else "本地镜像与仓库一致")
+        else:
+            current = image_id(ref)
+        previous = image_id(prefix + ":previous")
+        if action == "pull":
+            docker("pull", "--quiet", ref)
+            latest = image_id(ref)
+            if current and latest != current:
+                docker("tag", current, prefix + ":previous")
+                previous = current
+            current = latest
+            save_image_check({"utc": image_check["utc"]})
+        elif action in ("pin", "previous"):
+            chosen = previous if action == "previous" else current
+            if not chosen:
+                raise ValueError("没有可用的本地镜像")
+            docker("tag", chosen, prefix + ":locked")
+            tmp = pin.with_suffix(".tmp")
+            tmp.write_text(chosen, "ascii")
+            tmp.replace(pin)
+        elif action == "unlock":
+            pin.unlink(missing_ok=True)
+        if action not in ("status", "check"):
+            event("manager", {"pull": "已拉取镜像", "pin": "已锁定本地版本",
+                              "previous": "已选择上一版本", "unlock": "已解除版本锁定"}[action])
+        return dict(ref=ref, current=current, previous=previous, schedule=image_check.copy(),
+                    pinned=pin.read_text("ascii") if pin.exists() else "", **result)
+
+
+def backups():
+    root = DATA / "backups"
+    return sorted([dict(id=d.name, name=json.loads((d / "profile.json").read_text("utf8"))["name"],
+                        time=int((d / "profile.json").stat().st_mtime))
+                   for d in root.glob("*") if re.fullmatch("[0-9a-f]{16}", d.name)
+                   and (d / "profile.json").is_file()], key=lambda b: -b["time"])
+
+
+def copy_snapshot(src, dst, profile):
+    dst.mkdir(mode=0o700, parents=True)
+    try:
+        (dst / "home").mkdir()
+        in_image(image_of(profile), "cp -a /src/. /dst/ && rm -f /dst/.config/chromium/Singleton*",
+                 (src / "home", "/src:ro"), (dst / "home", "/dst"))
+        for name in ["password.json", *(f"icon-{s}.png" for s in ICON_SIZES)]:
+            if (src / name).is_file():
+                shutil.copy(src / name, dst / name)
+        # Publish metadata last. Readers never see a half-copied profile.
+        tmp = dst / "profile.tmp"
+        tmp.write_text(json.dumps(profile, indent=2), "utf8")
+        tmp.replace(dst / "profile.json")
+    except Exception:
+        remove_snapshot(dst)
+        raise
+
+
+def remove_snapshot(root):
+    in_image(image_of({}), "rm -rf /p/home", (root, "/p"))
+    shutil.rmtree(root)
+
+
+def backup_profile(pid):
+    with lock:
+        p = load(pid)
+        if p.get("kind", "browser") != "browser":
+            raise ValueError("仅支持 Chromium")
+        if pid in running_ids() or (PROFILES / pid / ".restore").exists():
+            raise PortConflict("请先停止实例再备份")
+        key = secrets.token_hex(8)
+        copy_snapshot(PROFILES / pid, DATA / "backups" / key, p)
+        event(pid, "已创建本机备份")
+        return dict(id=key)
+
+
+def backup_action(key, action):
+    with lock:
+        root = DATA / "backups" / key
+        if not (root / "profile.json").is_file():
+            raise ValueError("备份不存在")
+        if action == "delete":
+            remove_snapshot(root)
+            event("manager", "已删除备份")
+            return {"ok": True}
+        p = json.loads((root / "profile.json").read_text("utf8"))
+        p.update(id=uuid.uuid4().hex[:8], created=time.time(), name=p["name"][:54] + " · 恢复",
+                 ports=dict(zip(("view", "cdp"), alloc_ports(2))))
+        copy_snapshot(root, PROFILES / p["id"], p)
+        event(p["id"], "已从备份创建新实例")
+        return p
+
 
 
 MAX_APK = 1_000_000_000
@@ -558,6 +956,27 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/healthz":
             return self.send(200, {"status": "ok"})
+        if path == "/api/events":
+            with events_lock:
+                rows = list(events)
+            return self.send(200, rows)
+        if path in ("/api/resources", "/api/images", "/api/backups"):
+            if path == "/api/backups" and not self.is_local():
+                return self.send(403, {"error": "仅限本机管理"})
+            try:
+                if path == "/api/images":
+                    return self.send(200, image_action("status"))
+                return self.send(200, resources() if path == "/api/resources" else backups())
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+                return self.send(503, {"error": str(e)})
+        match = re.fullmatch(r"/api/profiles/([a-f0-9]{8})/version", path)
+        if match and (PROFILES / match[1] / "profile.json").exists():
+            if not self.box_ok(match[1]):
+                return self.send(403, {"error": "请先解锁"})
+            p = load(match[1])
+            if p.get("kind", "browser") != "browser" or match[1] not in running_ids():
+                return self.send(409, {"error": "请先启动 Chromium"})
+            return self.send(200, {"version": discovery(p["ports"]["cdp"]).get("Browser", "CDP 尚未就绪")})
         match = re.fullmatch(r"/api/profiles/(\w+)/cdp", path)
         if match:
             pid = match[1]
@@ -576,8 +995,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, (DIR / "static" / "index.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/api/profiles":
             run = running_ids()
-            return self.send(200, {"local": LOCAL, "local_client": self.is_local(),
-                                   "profiles": [{**p, "running": p["id"] in run, "locked": box_locked(p["id"])}
+            return self.send(200, {"local": LOCAL, "local_client": self.is_local(), "watch": WATCH,
+                                   "image_update": image_check.get("available", False),
+                                   "profiles": [{**p, "running": p["id"] in run, "locked": box_locked(p["id"]),
+                                                 "health": health.get(p["id"], {}).copy()}
                                                 for p in all_profiles()]})
         m = re.fullmatch(r"/api/profiles/(\w+)", path)
         if m and (PROFILES / m[1] / "profile.json").exists():
@@ -606,19 +1027,34 @@ class Handler(BaseHTTPRequestHandler):
         if not self.guard():
             return
         try:
+            op = re.fullmatch(r"/api/images/(check|pull|pin|previous|unlock|schedule)", self.path)
+            backup = re.fullmatch(r"/api/backups/([a-f0-9]{16})/(restore|delete)", self.path)
+            snapshot = re.fullmatch(r"/api/profiles/([a-f0-9]{8})/backup", self.path)
+            if op or backup or snapshot:
+                if not self.is_local():
+                    return self.send(403, {"error": "仅限本机管理"})
+                if op:
+                    if op[1] == "schedule":
+                        b = self.body()
+                        return self.send(200, set_image_schedule(b.get("utc") if isinstance(b, dict) else None))
+                    return self.send(200, image_action(op[1]))
+                if backup:
+                    return self.send(200, backup_action(backup[1], backup[2]))
+                return self.send(201, backup_profile(snapshot[1]))
             if self.path == "/api/profiles":
                 b = self.body()
                 name = str(b.get("name", "")).strip()[:60]
                 if not name:
                     return self.send(400, {"error": "name required"})
                 clone_of = b.get("clone_of")
-                if clone_of and not (PROFILES / str(clone_of) / "profile.json").exists():
+                if clone_of and (not re.fullmatch("[a-f0-9]{8}", str(clone_of)) or
+                                 not (PROFILES / str(clone_of) / "profile.json").exists()):
                     return self.send(404, {"error": "no such profile"})
                 kind = b.get("kind", "browser")
                 if kind not in KINDS:
                     return self.send(400, {"error": "kind must be browser, os, android or windows"})
                 color = b.get("color") if re.fullmatch(r"#[0-9a-fA-F]{6}", str(b.get("color", ""))) else None
-                return self.send(201, create(name, color, clone_of, kind))
+                return self.send(201, create(name, color, clone_of, kind, b))
             m = re.fullmatch(r"/p/(\w+)/unlock", self.path)
             if m and box_locked(m[1]):
                 if not check_box_password(m[1], str(self.body().get("password", ""))):
@@ -654,8 +1090,7 @@ class Handler(BaseHTTPRequestHandler):
             if not m or not (PROFILES / m[1] / "profile.json").exists():
                 return self.send(404, {"error": "not found"})
             if m[2] == "start":
-                if m[1] not in running_ids():
-                    start(m[1])
+                start(m[1])
             elif m[2] == "stop":
                 stop(m[1])
             elif m[3] in FOLDERS:
@@ -665,6 +1100,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, {"ok": True})
         except PortConflict as e:
             self.send(409, {"error": str(e)})
+        except ValueError as e:
+            self.send(400, {"error": str(e)})
         except Exception as e:
             self.send(500, {"error": str(e)})
 
@@ -676,14 +1113,23 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/profiles/(\w+)", self.path)
         if not m or not (PROFILES / m[1] / "profile.json").exists():
             return self.send(404, {"error": "not found"})
-        b, p = self.body(), load(m[1])
-        if str(b.get("name", "")).strip():
-            p["name"] = str(b["name"]).strip()[:60]
-        if re.fullmatch(r"#[0-9a-fA-F]{6}", str(b.get("color", ""))):
-            p["color"] = b["color"]
-        if isinstance(b.get("tor"), bool) and p.get("kind", "browser") == "browser":  # applies from the next start
-            p["tor"] = b["tor"]
-        save(p)
+        try:
+            b = self.body()
+            with lock:
+                p = load(m[1])
+                if str(b.get("name", "")).strip():
+                    p["name"] = str(b["name"]).strip()[:60]
+                if re.fullmatch(r"#[0-9a-fA-F]{6}", str(b.get("color", ""))):
+                    p["color"] = b["color"]
+                configure(p, b)
+                save(p)
+                event(m[1], "已修改配置")
+        except PortConflict as e:
+            return self.send(409, {"error": str(e)})
+        except ValueError as e:
+            return self.send(400, {"error": str(e)})
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+            return self.send(500, {"error": str(e)})
         self.send(200, p)
 
     def do_DELETE(self):
@@ -739,7 +1185,8 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["--selftest"]:
         selftest()
     elif sys.argv[1:] == ["--stop-all"]:  # used by windows/endless-off.ps1
-        for pid in running_ids():
+        marked = {p["id"] for p in all_profiles() if (PROFILES / p["id"] / ".restore").exists()}
+        for pid in marked | running_ids():
             print("stopping", load(pid)["name"])
             stop(pid)
     else:
@@ -748,7 +1195,8 @@ if __name__ == "__main__":
         PROFILES.mkdir(parents=True, exist_ok=True)
         SHARED.mkdir(parents=True, exist_ok=True)
         server = ThreadingHTTPServer((BIND, PORT), Handler)
+        load_image_check()
         print(f"z-chromium on http://{BIND}:{PORT}", flush=True)
         if os.environ.get("Z_RESTORE", "1") == "1":
-            threading.Thread(target=restore, daemon=True).start()
+            threading.Thread(target=supervise, daemon=True).start()
         server.serve_forever()

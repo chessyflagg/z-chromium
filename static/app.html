@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -28,12 +28,12 @@
 </style>
 </head>
 <body>
-<div id="wait"><img src="{{ICON}}" alt=""><div id="msg">Starting {{NAME}}…</div></div>
+<div id="wait"><img src="{{ICON}}" alt=""><div id="msg">正在启动 {{NAME}}…</div></div>
 <div id="gone" hidden role="alert">
   <img src="{{ICON}}" alt="">
-  <h1>You were disconnected</h1>
-  <p>Someone else opened {{NAME}} and took control. Only one person can control it at a time, but anyone can watch.</p>
-  <div class="row"><button class="primary" id="take">Take control back</button><button id="watch">Watch instead</button></div>
+  <h1>桌面连接已断开</h1>
+  <p>{{NAME}} 可能已被其他用户接管。你可以重新接管或只读观看。</p>
+  <div class="row"><button class="primary" id="take">重新接管</button><button id="watch">只读观看</button></div>
 </div>
 <script>
 const id = "{{ID}}", msg = document.getElementById("msg"), gone = document.getElementById("gone");
@@ -58,7 +58,7 @@ function show(watching) {
   document.body.prepend(frame);
   frame.focus();
   document.getElementById("badge")?.remove();
-  if (watching) document.body.insertAdjacentHTML("beforeend", `<div id="badge">Watching · read-only</div>`);
+  if (watching) document.body.insertAdjacentHTML("beforeend", `<div id="badge">只读观看</div>`);
 }
 
 // Selkies closes the stream and shows a tiny "Connection Terminated" line when another controller connects;
@@ -73,14 +73,23 @@ document.getElementById("watch").onclick = () => show(true);
 
 async function boot() {
   let p = await api(`/api/profiles/${id}`);
-  if (p.error) { msg.textContent = "This profile no longer exists."; return; }
+  if (p.error) { msg.textContent = "实例不存在或不可用"; return; }
   kind = p.kind || "browser";
-  if (!p.running) await api(`/api/profiles/${id}/start`, "POST");
-  while (!(p = await api(`/api/profiles/${id}`)).ready) await new Promise(r => setTimeout(r, 1000));
+  if (!p.running) {
+    const result = await api(`/api/profiles/${id}/start`, "POST");
+    if (result.error) throw Error(result.error);
+  }
+  for (let n = 0; ; n++) {
+    p = await api(`/api/profiles/${id}`);
+    if (p.error || !p.running) throw Error("实例已停止");
+    if (p.ready) break;
+    if (n >= 120) throw Error("等待桌面超时，请稍后刷新");
+    await new Promise(r => setTimeout(r, n < 10 ? 1000 : 3000));
+  }
   document.getElementById("wait").remove();
   show(new URLSearchParams(location.search).has("watch"));
 }
-boot().catch(e => msg.textContent = "Couldn't start: " + e);
+boot().catch(e => msg.textContent = "启动失败，" + e.message);
 </script>
 </body>
 </html>

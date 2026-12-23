@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{NAME}} · locked</title>
+<title>{{NAME}} · 已锁定</title>
 <meta name="theme-color" content="{{COLOR}}">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="{{FAVICON}}">
@@ -24,11 +24,11 @@
 <main>
   <form id="f">
     <img src="{{ICON}}" alt="">
-    <h1>{{NAME}} is locked</h1>
-    <p>Enter this box's password to open it.</p>
-    <label for="pw" style="position:absolute;left:-9999px">Box password</label>
+    <h1>{{NAME}} 已锁定</h1>
+    <p>输入实例密码后继续访问。</p>
+    <label for="pw" style="position:absolute;left:-9999px">实例密码</label>
     <input id="pw" type="password" autocomplete="current-password" required autofocus>
-    <button>Unlock</button>
+    <button>解锁</button>
     <div id="err" role="alert"></div>
   </form>
 </main>
@@ -38,7 +38,7 @@ document.getElementById("f").onsubmit = async e => {
   const r = await fetch("unlock", { method: "POST", headers: { "X-EndlessChrome": "1", "Content-Type": "application/json" },
                                     body: JSON.stringify({ password: document.getElementById("pw").value }) });
   if (r.ok) location.reload();
-  else document.getElementById("err").textContent = (await r.json()).error || "Couldn't unlock";
+  else document.getElementById("err").textContent = r.status === 403 ? "密码有误" : "解锁失败";
 };
 </script>
 </body>

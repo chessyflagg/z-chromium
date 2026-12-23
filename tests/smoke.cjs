@@ -113,7 +113,7 @@ async function run(root) {
     Z_ROOT: root, Z_UID: String(process.getuid()), Z_GID: String(process.getgid()),
     Z_DOCKER_GID: String(fs.statSync('/var/run/docker.sock').gid),
     ENDLESS_PASSWORD: password, ENDLESS_PORT: String(port),
-    Z_FIRST_PORT: String(randomInt(20000, 32000)), Z_RESTORE: '1',
+    Z_FIRST_PORT: String(randomInt(20000, 32000)), Z_RESTORE: '1', Z_WATCH_INTERVAL: '15',
   };
   const docker = (...args) => execFileSync('docker', args, {
     cwd: root, env, encoding: 'utf8', timeout: 900000, stdio: ['ignore', 'pipe', 'inherit'],
@@ -194,10 +194,18 @@ async function run(root) {
     assert.deepEqual((await api('GET', profiles)).profiles, []);
     console.log('PASS manager authentication and CSRF');
 
-    const p = await api('POST', profiles, { name: 'smoke' }, 201);
+    const p = await api('POST', profiles, { name: 'smoke', cpus: 1, memory: 1536, group: 'test' }, 201);
     const route = profiles + '/' + p.id;
     const marker = randomBytes(8).toString('hex');
     await checkBrowser(await ready(p), marker, true, path.join(profileDir(p.id), 'home/Downloads/probe.txt'));
+    const config = JSON.parse(docker('inspect', ownedContainer(p.id)))[0].HostConfig;
+    assert.equal(config.NanoCpus, 1000000000);
+    assert.equal(config.Memory, 1536 * 1024 ** 2);
+    assert.match((await api('GET', route + '/version')).version, /Chrom/);
+    const stats = (await api('GET', '/api/resources')).samples[p.id];
+    assert.ok(stats.cpu && stats.memory);
+    console.log('PASS CPU and memory limits, live sample', stats);
+    await api('POST', route + '/backup', {}, 409);
     assert.equal((await api('PATCH', route, { name: 'renamed' })).name, 'renamed');
     console.log('PASS download, two CDP clients, reconnect and rename');
 
@@ -228,17 +236,46 @@ async function run(root) {
     assert.notEqual(ownedContainer(p.id), old);
     console.log('PASS startup recovery on original ports');
 
+    const recovered = ownedContainer(p.id);
+    docker('exec', recovered, 'sh', '-c', 'pkill -INT -o -x chromium; sleep 2');
+    docker('stop', recovered);
+    await checkBrowser(await ready(p), marker, false);
+    assert.notEqual(ownedContainer(p.id), recovered);
+    assert.ok((await api('GET', '/api/events')).some(e => e.id === p.id && e.message.includes('自动拉起')));
+    console.log('PASS unattended recovery without restarting manager');
+
     // Clone a stopped profile so only one Chromium container needs to fit at once.
     await api('POST', route + '/stop');
     const copy = await api('POST', profiles, { name: 'copy', clone_of: p.id }, 201);
     assert.equal(new Set([...Object.values(p.ports), ...Object.values(copy.ports)]).size, 4);
     await checkBrowser(await ready(copy), marker, false);
     await remove(copy.id);
+    const backup = await api('POST', route + '/backup', {}, 201);
+    const backupPath = '/api/backups/' + backup.id;
+    const restored = await api('POST', backupPath + '/restore', {});
+    assert.notEqual(restored.id, p.id);
+    assert.equal(restored.group, 'test');
+    assert.equal((await api('GET', profiles + '/' + restored.id)).running, false);
+    assert.equal(fs.readFileSync(path.join(profileDir(restored.id), 'home/Downloads/probe.txt'), 'utf8'), 'download-ok');
+    await remove(restored.id);
+    await api('POST', backupPath + '/delete', {});
+    assert.deepEqual(await api('GET', '/api/backups'), []);
+    console.log('PASS isolated backup and restore');
     await remove(p.id);
     assert.deepEqual((await api('GET', profiles)).profiles, []);
     console.log('PASS clone storage, independent ports and deletion');
   } finally {
     try {
+      const backups = path.join(data, 'backups');
+      for (const key of fs.existsSync(backups) ? fs.readdirSync(backups) : []) {
+        if (!/^[0-9a-f]{16}$/.test(key) || !fs.existsSync(path.join(backups, key, 'profile.json'))) continue;
+        try {
+          await api('POST', '/api/backups/' + key + '/delete', {});
+        } catch (err) {
+          console.error('Backup cleanup failed:', err.message);
+          process.exitCode = 1;
+        }
+      }
       // Include profiles saved before a failed POST returned its ID.
       const dir = path.join(data, 'profiles');
       for (const id of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
@@ -268,7 +305,8 @@ async function main() {
     await run(root);
   } finally {
     const dir = path.join(root, 'data/profiles');
-    if (fs.existsSync(dir) && fs.readdirSync(dir).length) {
+    const snapshots = path.join(root, 'data/backups');
+    if ([dir, snapshots].some(d => fs.existsSync(d) && fs.readdirSync(d).length)) {
       console.error('Incomplete cleanup. Inspect test resources at', root);
     } else {
       fs.rmSync(root, { recursive: true });
