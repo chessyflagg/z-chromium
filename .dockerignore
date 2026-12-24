@@ -1,6 +1,10 @@
 **
 !endlesschrome.py
 !cdp_gateway.py
+!service_ops.py
+!assistance.py
+!screen.py
+!retention.py
 !cdp-forward
 !static/
 !static/**

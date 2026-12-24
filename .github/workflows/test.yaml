@@ -18,5 +18,12 @@ jobs:
           Z_ROOT: /tmp/z-chromium
           Z_DOCKER_GID: "998"
           ENDLESS_PASSWORD: ci-placeholder
+      - run: docker compose -f compose.yaml -f compose.public.yaml config --quiet
+        env:
+          Z_ROOT: /tmp/z-chromium
+          Z_DOCKER_GID: "998"
+          ENDLESS_PASSWORD: ci-placeholder-password
+          Z_EDGE_TOKEN: ci-configuration-only-configuration-only
+          Z_PUBLIC_ORIGIN: https://127.0.0.1:15342
       - run: docker build -t z-chromium-manager:ci .
       - run: docker run --rm z-chromium-manager:ci --selftest

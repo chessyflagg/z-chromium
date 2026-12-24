@@ -18,9 +18,10 @@ class ManagerTests(unittest.TestCase):
         self.profile = dict(id=self.pid, name="test", kind="browser", created=1,
                             ports={"view": 25300, "cdp": 25301})
         (self.root / self.pid).mkdir()
-        config = patch.multiple(app, DATA=self.root, PROFILES=self.root, SHARED=self.root / "shared",
+        config = patch.multiple(app, DATA=self.root, PROFILES=self.root, controls=app.Controls(), activity={},
                                 health={}, stats_cache=None, image_timer=None, image_check={"utc": ""},
                                 grants=None, gateway_bind="", gateway_port=None, gateway_endpoint="", gateway_error="",
+                                IDLE_SLEEP=600, IDLE_CLOSE=2400, MAX_RUNNING=2,
                                 PORT=8790, PASSWORD="", LOCAL=True, FIRST_PORT=25300)
         config.start()
         self.addCleanup(config.stop)
@@ -35,6 +36,42 @@ class ManagerTests(unittest.TestCase):
     def test_allocate_skips_reserved(self):
         self.mock("port_free", side_effect=lambda port: port != 25302)
         self.assertEqual(app.alloc_ports(2), [25303, 25304])
+
+    def test_only_remove_owned_network(self):
+        name = app.network_name(self.pid)
+        identifier = "a" * 64
+        self.docker.return_value = f"unrelated {identifier}\n{name} bad\n{name} {identifier}\n"
+        app.release_network(self.pid)
+        self.assertEqual(self.docker.call_count, 2)
+        self.assertIn("label=z-chromium.profile="+name, self.docker.call_args_list[0].args)
+        self.assertEqual(self.docker.call_args.args, ("network", "rm", identifier))
+
+    def test_admin_delete_requires_fresh_confirmation(self):
+        self.mock("running_ids", return_value=set())
+        remove = self.mock("_delete")
+        first = app.delete(self.pid)
+        remove.assert_not_called()
+        app.grant_store().issue(self.pid, "new", "192.0.2.1")
+        with self.assertRaises(ValueError):
+            app.delete(self.pid, first["confirmation"])
+        token = app.delete(self.pid)["confirmation"]
+        app.controls.watching(self.pid, 1)
+        with self.assertRaises(app.PortConflict):
+            app.delete(self.pid, token)
+        app.controls.watching(self.pid, -1)
+        with self.assertRaises(ValueError):
+            app.delete(self.pid, token)
+        token = app.delete(self.pid)["confirmation"]
+        self.assertTrue(app.controls.enter(self.pid, "agent"))
+        app.controls.leave(self.pid)
+        with self.assertRaises(ValueError):
+            app.delete(self.pid, token)
+        remove.assert_not_called()
+        token = app.delete(self.pid)["confirmation"]
+        app.delete(self.pid, token)
+        with self.assertRaises(ValueError):
+            app.delete(self.pid, token)
+        remove.assert_called_once_with(self.pid)
 
     def test_limits_proxy_and_validation(self):
         p = self.profile
@@ -196,23 +233,148 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(app.image_check["utc"], "19:00")
         self.docker.assert_not_called()
 
-    def test_backup_restore_preserves_lock_and_assigns_new_ports(self):
-        self.mock("running_ids", return_value=set())
-        self.mock("port_free", return_value=True)
-        self.mock("in_image")
-        (self.root / self.pid / "password.json").write_text("dummy")
-        app.grant_store().issue(self.pid, "test", "127.0.0.1")
-        key = app.backup_profile(self.pid)["id"]
-        self.assertFalse((self.root / "backups" / key / "cdp-grants.json").exists())
-        copy = app.backup_action(key, "restore")
-        self.assertNotEqual(copy["id"], self.pid)
-        self.assertNotEqual(copy["ports"], self.profile["ports"])
-        self.assertTrue(app.box_locked(copy["id"]))
-        self.assertFalse((self.root / copy["id"] / "cdp-grants.json").exists())
-        self.assertFalse((self.root / copy["id"] / ".restore").exists())
-        app.backup_action(key, "delete")
-        self.assertEqual(app.backups(), [])
+    def test_migration_and_main_protection(self):
+        self.assertIsNone(app.initialize())
         self.assertEqual(app.load(self.pid), self.profile)
+        app.designate(self.pid)
+        self.assertTrue(app.load(self.pid)["main"])
+        with self.assertRaises(app.PortConflict):
+            app.delete(self.pid)
+        with self.assertRaises(app.PortConflict):
+            app.designate(self.pid)
+        self.docker.assert_not_called()
+
+    def test_fresh_install_and_extra(self):
+        with patch.object(app, "PROFILES", self.root / "profiles"):
+            app.PROFILES.mkdir()
+            main = app.initialize()
+            self.assertTrue(main["main"])
+            self.assertEqual(main["mode"], "headless")
+            self.assertIsNone(app.initialize())
+            extra = app.create("extra")
+            self.assertFalse(extra["main"])
+            self.assertEqual((extra["cpus"], extra["memory"]), (1, 1536))
+            self.assertTrue((app.PROFILES / extra["id"] / ".idle").exists())
+            self.assertEqual(len(app.all_profiles()), 2)
+            self.docker.assert_not_called()
+
+    def test_legacy_system_read_only(self):
+        app.save(dict(self.profile, kind="android"))
+        with self.assertRaises(ValueError):
+            app.start(self.pid)
+        with self.assertRaises(app.PortConflict):
+            app.delete(self.pid)
+        self.docker.assert_not_called()
+
+    def test_sleep_resume_close_and_manual_stop(self):
+        pid = self.pid
+        app.designate(pid)
+        run = self.mock("running_ids", return_value={pid})
+        with patch.object(app.time, "monotonic", return_value=0) as clock:
+            app.start(pid)
+            clock.return_value = 599
+            app.idle_once()
+            self.docker.assert_not_called()
+            clock.return_value = 600
+            app.idle_once()
+            self.assertTrue(app.sleeping(pid))
+            app.restore()
+            app.watch_once()
+            self.docker.assert_called_once_with("pause", "endless-" + pid, timeout=15)
+            self.docker.return_value = "true\n"  # docker inspect appends a newline
+            app.start(pid)
+            self.assertFalse(app.sleeping(pid))
+            self.assertEqual(self.docker.call_args.args[0], "unpause")
+            self.docker.return_value = ""
+            app.controls.enter(pid, "a")
+            clock.return_value = 3100
+            app.idle_once()
+            self.assertFalse(app.sleeping(pid))
+            app.controls.leave(pid)
+            clock.return_value = 5499
+            app.idle_once()
+            self.assertTrue(app.sleeping(pid))
+            clock.return_value = 5500
+            app.idle_once()
+            self.assertTrue((self.root / pid / ".idle").exists())
+            run.return_value = set()
+            target = self.mock("remote_target", return_value=(25301, {"webSocketDebuggerUrl": "ws://test"}))
+            launch = self.mock("_launch")
+            self.assertEqual(app.wake_target(pid, lambda: True)[0], 25301)
+            launch.assert_called_once()
+            app.stop(pid)
+            target.return_value = (None, {})
+            self.assertEqual(app.wake_target(pid, lambda: True), (None, {}))
+            launch.assert_called_once()
+
+    def test_policy_persistence_and_validation(self):
+        policy = dict(sleep=10, close=30, capacity=4)
+        app.set_idle_policy(policy)
+        for invalid in [dict(close=9), dict(sleep=-1), dict(capacity=False), dict(close=10)]:
+            with self.assertRaises(ValueError):
+                app.set_idle_policy({**policy, **invalid})
+        app.IDLE_SLEEP = 0
+        app.initialize()
+        self.assertEqual(app.idle_policy(), policy)
+        self.docker.assert_not_called()
+
+    def test_capacity(self):
+        self.mock("running_ids", return_value={"a", "b"})
+        with self.assertRaises(app.PortConflict):
+            app.start(self.pid)
+        self.docker.assert_not_called()
+
+    def test_switch_mode_and_guard_concurrent_access(self):
+        pid = self.pid
+        self.mock("running_ids", return_value=set())
+        self.mock("port_free", return_value=False)
+        app.controls.enter(pid, "desktop")
+        with self.assertRaises(app.PortConflict):
+            app.switch_mode(pid, "headless")
+        app.controls.leave(pid)
+        with patch.object(app.socket.socket, "connect_ex", return_value=1):
+            app.switch_mode(pid, "headless")
+            self.assertIn("--headless=new", " ".join(self.docker.call_args.args))
+            app.switch_mode(pid, "headed")
+            self.assertNotIn("--headless", " ".join(self.docker.call_args.args))
+        self.assertEqual(app.load(pid)["ports"], self.profile["ports"])
+        self.assertFalse(app.controls.busy(pid))
+
+    def test_failed_pause_retry_and_stop(self):
+        self.mock("running_ids", return_value={self.pid})
+        self.docker.side_effect = [RuntimeError("unsupported"), "false"]
+        with self.assertRaises(RuntimeError):
+            app.suspend(self.pid)
+        self.assertFalse(app.sleeping(self.pid))
+        self.assertFalse(app.controls.busy(self.pid))
+
+    def test_legacy_routes_disabled(self):
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        def request(method, path, data=None):
+            conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                conn.request(method, path, json.dumps(data) if data else None, {"X-EndlessChrome": "1"})
+                response = conn.getresponse()
+                response.read()
+                return response.status
+            finally:
+                conn.close()
+
+        route = "/api/profiles/" + self.pid
+        for suffix in ["/apk", "/backup", "/icon", "/folder/Shared"]:
+            self.assertEqual(request("POST", route + suffix, {"test": True}), 404)
+        self.assertEqual(request("DELETE", route + "/icon"), 404)
+        self.assertEqual(request("GET", "/api/backups"), 404)
+        for kind in ["os", "windows", "android"]:
+            self.assertEqual(request("POST", "/api/profiles", {"name": "legacy", "kind": kind}), 400)
+        self.assertEqual(request("PATCH", route, {"color": "#123456"}), 400)
+        self.assertEqual(request("POST", route + "/main"), 200)
+        self.assertEqual(request("DELETE", route), 409)
+        self.docker.assert_not_called()
 
     def test_no_silent_port_change(self):
         self.mock("running_ids", return_value=set())
@@ -235,6 +397,7 @@ class ManagerTests(unittest.TestCase):
         args = self.docker.call_args.args
         self.assertIn("127.0.0.1:25301:9223", args)
         self.assertIn("127.0.0.1:25300:3000", args)
+        self.assertNotIn("/config/Shared", " ".join(args))
         self.assertEqual(app.load(self.pid), self.profile)
 
     def test_restore_and_manual_stop(self):
@@ -254,7 +417,8 @@ class ManagerTests(unittest.TestCase):
         marker = self.root / self.pid / ".restore"
         marker.touch()
         app.stop(self.pid)
-        close, stop, check = self.docker.call_args_list
+        close, stop, check, network = self.docker.call_args_list
+        self.assertEqual(network.args[:2], ("network", "ls"))
         self.assertEqual(close.args[:4], ("exec", "endless-" + self.pid, "sh", "-c"))
         self.assertIn("pkill -INT -o -x chromium", close.args[4])
         self.assertIn("pgrep -x chromium", close.args[4])
@@ -335,6 +499,32 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(app.remote_target(self.pid), (25301, {"Browser": "test"}))
         discover.assert_called_once_with(25301)
 
+    def test_alerts_and_sleep(self):
+        from unittest.mock import Mock
+        (self.root / self.pid / ".restore").touch()
+        app.health[self.pid] = {"status": "CDP 无响应"}
+        with patch.object(app, "events", [dict(time=app.time.time(),message="Agent 认证失败")]*10), \
+                patch.object(app.shutil, "disk_usage", return_value=Mock(free=1)):
+            self.assertEqual(len(app.alerts()), 3)
+            (self.root / self.pid / ".sleep").touch()
+            self.assertEqual(len(app.alerts()), 2)
+        with patch.object(app, "events", []), patch.object(app.shutil, "disk_usage", return_value=Mock(free=2**34)):
+            self.assertEqual(app.alerts(), [])
+
+    def test_reject_truncated_or_oversized_json(self):
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        for length in ("512", "65537", "2\r\nContent-Length: 3"):
+            with app.socket.create_connection(server.server_address, timeout=3) as sock:
+                sock.sendall(("POST /api/profiles HTTP/1.1\r\nHost: localhost\r\nX-EndlessChrome: 1\r\n"
+                              f"Content-Length: {length}\r\n\r\n{{}}").encode())
+                sock.shutdown(app.socket.SHUT_WR)
+                self.assertEqual(sock.recv(512).split()[1], b"400")
+        self.assertEqual(app.all_profiles(), [self.profile])
+        self.docker.assert_not_called()
+
     def test_remote_api(self):
         server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
         self.addCleanup(server.server_close)
@@ -353,6 +543,11 @@ class ManagerTests(unittest.TestCase):
             finally:
                 conn.close()
 
+        for _ in range(20):
+            with patch.object(app, "PASSWORD", "test"):
+                self.assertEqual(request("/issue")[0], 401)
+            self.assertEqual(request("/issue", {})[0], 403)
+            self.assertEqual(request("/issue", {**csrf, "X-Forwarded-For":"127.0.0.1"})[0], 403)
         self.assertEqual(request("/issue")[0], 409)
         app.gateway_endpoint = "https://gateway.test:9443"
         self.assertEqual(request("/issue", {})[0], 403)

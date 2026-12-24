@@ -15,8 +15,13 @@ jobs:
           node-version: '24'
       - name: Prepare isolated CDP test client
         run: |
-          sudo chown root:root cdp-forward
-          sudo chmod 755 cdp-forward
+          sudo chown root:root cdp-forward proxy_bridge.py tor/install tor/run
+          sudo chmod 755 cdp-forward proxy_bridge.py tor/install tor/run
           npm install --prefix "$RUNNER_TEMP/client" --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+      - name: Verify the MCP adapter and gateway
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/client/node_modules"
+          node tests/mcp.cjs
+          python3 tests/mcp_loopback.py
       - name: Run real manager and Chromium containers
-        run: NODE_PATH="$RUNNER_TEMP/client/node_modules" node tests/smoke.cjs
+        run: SMOKE_DUAL=1 NODE_PATH="$RUNNER_TEMP/client/node_modules" node tests/smoke.cjs

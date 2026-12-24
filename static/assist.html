@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>z-chromium · 远程协作</title>
+<style>
+:root{color-scheme:dark;font:15px system-ui;background:#11151e;color:#f0f4ff}
+body{margin:0}header,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 20px}
+strong{font-weight:600}span{flex:1;color:#b9c7df;min-width:160px}
+button,input{border:1px solid #3e506e;border-radius:8px;background:#26334a;color:white;font:inherit;padding:9px 16px}
+button{cursor:pointer}#open{background:#3861ce}input{flex:1;min-width:100px}
+img{display:block;max-width:100%;max-height:calc(100dvh - 158px);margin:auto;outline:none}
+[hidden]{display:none}
+</style>
+<header><strong id="title">远程协作</strong><span id="state">正在检查链接…</span>
+<button hidden id="open">连接</button><button hidden id="takeover">管理员接管</button><button hidden id="done">结束</button></header>
+<img id="screen" alt="浏览器画面" tabindex="0" draggable="false" hidden>
+<footer hidden id="keys"><input type="password" id="text" placeholder="输入后发送到页面当前焦点" autocomplete="off">
+<button id="send">输入</button><button id="enter">回车</button><button id="back">退格</button></footer>
+<script>
+const $ = id => document.getElementById(id);
+let token = location.hash.slice(1), image = $("screen");
+history.replaceState(null, "", location.pathname);
+let active = false, human = false, url, pending = Promise.resolve();
+function closeScreen(message) {
+  active = false;
+  $("state").textContent = message;
+  $("takeover").hidden = $("done").hidden = $("keys").hidden = image.hidden = $("open").hidden = true;
+  $("text").value = "";
+  image.removeAttribute("src");
+  if (url) URL.revokeObjectURL(url);
+}
+async function api(op, args = {}) {
+  const sent = token;
+  const r = await fetch("/api/assist", {method:"POST", headers:{"X-EndlessChrome":"1","Content-Type":"application/json"},
+    credentials:"omit", body:JSON.stringify({op,token,...args}),cache:"no-store"});
+  if (sent !== token) throw Error("会话已切换");
+  if (r.status === 403) closeScreen("链接无效、已结束或已撤销");
+  if (!r.ok) throw Error((await r.json()).error);
+  return op === "frame" ? r.blob() : r.json();
+}
+async function frame() {
+  if (!active) return;
+  try {
+    const blob = await api("frame");
+    if (!active) return;
+    if (url) URL.revokeObjectURL(url);
+    image.src = url = URL.createObjectURL(blob);
+    image.hidden = false;
+    $("state").textContent = human ? "已接管 · 操作结束后请交还控制权" : "只读 · 无法输入或滚动远端页面";
+  } catch (e) { if (active) $("state").textContent = e.message; }
+  if (active) setTimeout(frame, 600);
+}
+function input(op, args) {
+  if (active && human) pending = pending.then(() => api(op,args)).catch(e => $("state").textContent = e.message);
+}
+function pos(e) {
+  const r = image.getBoundingClientRect();
+  return {x:(e.clientX-r.left)/r.width, y:(e.clientY-r.top)/r.height};
+}
+image.onclick = e => input("click", pos(e));
+image.onwheel = e => { if (human) { e.preventDefault(); input("scroll", {...pos(e),delta:e.deltaY}); } };
+image.onkeydown = e => {
+  if (!human || e.altKey || e.ctrlKey || e.metaKey) return;
+  e.preventDefault();
+  if (e.key.length === 1) input("text",{text:e.key});
+  else if (["Enter","Tab","Backspace","ArrowUp","ArrowDown","Escape"].includes(e.key)) input("key",{key:e.key});
+};
+$("send").onclick = () => { input("text",{text:$("text").value}); $("text").value=""; };
+$("enter").onclick = () => input("key",{key:"Enter"});
+$("back").onclick = () => input("key",{key:"Backspace"});
+$("takeover").onclick = async () => {
+  if (!active || human || !confirm("需要管理员登录。接管将断开 Agent，切换模式可能丢失未提交的内容。确认接管？")) return;
+  $("takeover").disabled = $("done").disabled = true;
+  try {
+    const r = await fetch("/api/takeover", {method:"POST", headers:{"X-EndlessChrome":"1"},
+      body:JSON.stringify({token,confirm:true}),cache:"no-store"});
+    if (!r.ok) return alert("请先在同一浏览器登录管理端，确认没有其他人工控制者后重试。");
+    token = (await r.json()).token;
+    human = true;
+    $("title").textContent = "人工接管";
+    $("takeover").hidden = true;
+    $("keys").hidden = false;
+    $("done").textContent = "交还控制权";
+  } catch { alert("接管结果未知，请在管理端检查当前控制者。"); }
+  finally { $("takeover").disabled = $("done").disabled = false; }
+};
+$("done").onclick = async () => {
+  try { await pending; await api("finish"); closeScreen("会话已结束"); }
+  catch (e) { $("state").textContent=e.message; }
+};
+$("open").onclick = async () => {
+  const warning = human ? "接管会断开 Agent，切换有头可能丢失未提交的内容。" : "空闲无头实例会重启为有头。已有 Agent 连接时保留原画面。";
+  if (!confirm(warning + "继续？")) return;
+  $("open").disabled = true;
+  try {
+    token = (await api("open")).token;
+    $("open").hidden = true;
+    $("done").hidden = false;
+    $("takeover").hidden = human;
+    $("done").textContent = human ? "交还控制权" : "结束观看";
+    $("keys").hidden = !human;
+    active = true;
+    frame();
+  } catch(e) { $("state").textContent = e.message; $("open").disabled=false; }
+};
+api("status").then(s => {
+  human = s.kind === "human";
+  $("title").textContent = human ? "人工接管" : "只读观看";
+  $("state").textContent = "到期时间 " + new Date(s.expires*1000).toLocaleString();
+  $("open").hidden = false;
+  $("open").textContent = human ? "确认接管" : "开始观看";
+}).catch(e => closeScreen(e.message));
+</script>
+</html>

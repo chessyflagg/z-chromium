@@ -11,8 +11,8 @@ z-chromium is a self-hosted platform for managing persistent Chromium browsers o
 | Independent profiles | Each browser has its own Docker container, data directory and ports. Restarts preserve addresses, settings and downloads |
 | Manual control | Inspect and operate a browser through its web desktop. Browsers can keep running between automation sessions |
 | Remote access | Share one HTTPS/WSS gateway across profiles. Issue credentials per service and profile, restrict source IPs, inspect active connections and revoke access |
-| Central management | Search by name, group or port. Start and stop profiles in batches, perform rolling restarts and configure proxies, CPU and memory limits per profile |
-| Maintenance | Recover from outages, sample resource usage on demand, pin browser images, clone profiles and restore backups |
+| Central management | Search by name, group or port and configure proxies, CPU and memory limits per profile |
+| Maintenance | Recover from outages, sample resources, pin images and reclaim idle browsers |
 
 ## Quick start
 
@@ -27,8 +27,8 @@ Choose a writable installation path containing only ASCII letters, digits, dots,
 ```sh
 git clone https://github.com/chessyflagg/z-chromium.git
 cd z-chromium
-sudo chown root:root cdp-forward
-sudo chmod 755 cdp-forward
+sudo chown root:root cdp-forward proxy_bridge.py tor/install tor/run
+sudo chmod 755 cdp-forward proxy_bridge.py tor/install tor/run
 sh scripts/configure.sh
 docker compose config --quiet
 docker compose up -d --build
@@ -48,25 +48,15 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:8790:127.0.0.1:8790 user@server
 ```
 
 1. Open the [dashboard](http://127.0.0.1:8790/) and sign in with the credentials from `.env`.
-2. Select **新建实例 → 浏览器** (New profile → Browser), enter a name and click **创建并启动** (Create and start). The first launch downloads the Chromium image.
-3. Click **打开桌面** (Open desktop) to sign in or interact with the browser. Choose a connection method below for automation.
+2. An empty profiles directory creates one persistent headless main browser. The first launch downloads the image. For an existing installation, use **设为主实例** on the intended profile. Existing profiles are never promoted automatically.
+3. Select **切换有头模式** to restart with a desktop, then **打开桌面** to sign in. Close the desktop before connecting an agent. Switching modes restarts Chromium and can lose in-page state. Create additional browsers with **新建实例**, then start one explicitly or let the gateway wake it.
 
 > [!WARNING]
 > CDP grants control of a browser, including signed-in pages. Neither dashboard nor profile passwords protect raw CDP. Restrict access to the dashboard, Docker socket and raw CDP ports. Isolate untrusted workloads from browser containers on port `9223`.
 
 ## Connect a client
 
-| Client location | Method | Example endpoint |
-| --- | --- | --- |
-| On the Docker host | Click **CDP** on the profile card to copy the address | `http://127.0.0.1:23101` |
-| Computer with SSH access | Forward the profile's CDP port separately | `http://127.0.0.1:23101` |
-| Service on a private network or VPN | [Enable the gateway](#remote-cdp-gateway) and use an authorization header or a stable link | `https://cdp.example.com:9443` or the generated `wss://` link |
-
-Replace `23101` with the port on the profile card. In a bridged Docker container, `127.0.0.1` points to the container itself. Forwarding the dashboard port only gives you management access. To forward CDP over SSH, also run this command on the client.
-
-```sh
-ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:23101:127.0.0.1:23101 user@server
-```
+Use the [remote CDP gateway](#remote-cdp-gateway) for all automation. Give each client a separate grant for its target profile. Keep raw debugging ports private to the host.
 
 ### Playwright example
 
@@ -76,11 +66,12 @@ Install `playwright-core` on the client and save the following code as `connect.
 const { chromium } = require('playwright-core');
 
 async function main() {
-  const endpoint = process.env.CDP_ENDPOINT || 'http://127.0.0.1:23101';
+  const endpoint = process.env.CDP_ENDPOINT;
+  if (!endpoint) throw new Error('Missing CDP_ENDPOINT');
   const authorization = process.env.CDP_AUTHORIZATION;
   const browser = await chromium.connectOverCDP(endpoint, {
     headers: authorization ? { Authorization: authorization } : {},
-    timeout: 30000,
+    timeout: 65000,
   });
   try {
     console.log(browser.version());
@@ -100,7 +91,7 @@ npm install playwright-core
 node connect.cjs
 ```
 
-For a local or SSH connection, set `CDP_ENDPOINT` as needed and leave `CDP_AUTHORIZATION` unset. For gateway access, supply the variables below through the client's secret manager.
+Supply the variables below through the client’s secret manager.
 
 ## Remote CDP gateway
 
@@ -108,7 +99,7 @@ The gateway is off by default. Once enabled, services can reach authorized brows
 
 ### Configure the listener
 
-1. Choose a specific IPv4 address assigned to the host, preferably on a private network or VPN. Restrict inbound connections to trusted clients at the firewall.
+1. Choose a specific IPv4 or IPv6 address assigned to the host, preferably on a private network or VPN. Restrict inbound connections to trusted clients at the firewall.
 2. Place a client-trusted PEM certificate chain at `data/tls/cdp.crt` and the corresponding private key at `data/tls/cdp.key`. The certificate must cover the hostname or IP used by clients. Limit key access to administrators and the manager process.
 3. Keep `ENDLESS_PASSWORD` set. Add the settings below to `.env`, substituting your actual addresses. Clients must be able to resolve the hostname to the gateway.
 
@@ -122,7 +113,7 @@ Run `docker compose up -d` to apply the settings. After replacing certificates, 
 
 ### Authorize a service
 
-On the profile card, open **远程 CDP**. Enter a service name and the source IPv4 address or CIDR visible to the gateway, such as `10.0.0.21` or `10.0.0.0/24`. Click **生成授权** (Create grant). Use a separate grant per service. The gateway checks the TCP peer address and ignores forwarding headers.
+On the profile card, open **远程 CDP**. Enter a service name and the source IPv4/IPv6 address or CIDR visible to the gateway, such as `10.0.0.21` or `10.0.0.0/24`. Click **生成授权** (Create grant). Use a separate grant per service. The gateway checks the TCP peer address and ignores forwarding headers.
 
 | Method | `CDP_ENDPOINT` | `CDP_AUTHORIZATION` |
 | --- | --- | --- |
@@ -134,6 +125,37 @@ On the profile card, open **远程 CDP**. Enter a service name and the source IP
 - Click **刷新状态** (Refresh) for connection counts. **撤销** (Revoke) disconnects that service's gateway sessions. Changing a dashboard or profile password leaves service grants active.
 - To disable the gateway, clear `Z_CDP_BIND` and run `docker compose up -d`. Existing grants persist until revoked.
 
+### Optional single HTTPS and WSS port
+
+Place the certificate chain and private key in `data/public-tls/fullchain.pem` and `data/public-tls/key.pem`. Restrict access to the deployment user. In the private `.env`, set `Z_PUBLIC_ORIGIN=https://browser.example.org:15342` using your own hostname without a trailing slash. Set an independent random `Z_EDGE_TOKEN` of at least 32 characters and an admin password of at least 16 characters.
+
+```sh
+docker compose -f compose.yaml -f compose.public.yaml config --quiet
+docker compose -f compose.yaml -f compose.public.yaml up -d --build
+```
+
+Use both files for shutdown and for restarting edge after replacing certificates. Restrict the public port to trusted clients. Keep the manager, internal gateway and individual browser ports on loopback. The edge has no Docker socket. Connect directly to preserve the source IP used by grants. Sign in at the HTTPS root. Admin sessions last 30 minutes. Five failed logins per source in a minute trigger a temporary limit.
+
+Watch and takeover links expire in ten minutes and are exchanged once. Keep the URL fragment private. Watching returns JPEG frames of the first tab. Takeover disconnects gateway clients and allows input. An idle headless profile temporarily restarts headed until all viewers and controllers leave. Watching an active agent preserves the current mode. Use a fixed headed profile for one-time login challenges that may be lost on restart.
+
+Use the same HTTPS origin for MCP assistance and maintenance. Call `browser_request_human` with reason `login`, `verification`, `review` or `other`, then poll `browser_human_status` with the returned ID. The administrator can replace the link or receive it via OneBot or SMTP. Review the page before resuming. Treat `browser_watch_url` results as secrets.
+
+Maintenance is an explicit per-grant option. Release control before stopping a profile, then change mode or network. Use `browser_preview` with `cleanup`, `delete` or `revoke`. Check the scope, then use `browser_confirm` with the same action and single-use confirmation within 60 seconds. Deletion applies only to stopped managed extra profiles. Revocation targets the current grant.
+
+Automatic hourly cleanup is off by default. Once enabled it covers stopped managed profiles. Cache and download cutoffs default to 7 and 30 days. Deleting an entire extra profile after 7 inactive days takes priority. Set individual periods to zero to disable them. Automatic profile deletion excludes the main profile. File cleanup skips history, login data and extensions. Protect the private notification settings and audit database under `data/`.
+
+New profiles launch with `about:blank` to avoid stalled new tabs. Clear the startup URL to use Chromium defaults. Existing profiles retain their settings.
+
+Save a proxy address without credentials. Stop the profile and choose **代理认证** to configure credentials. Clear credentials before changing the address. The browser container receives a read-only mount of the private `proxy-private.json` file. Protect it like the profile. The loopback bridge supports username/password SOCKS5 and HTTP(S) Basic with CONNECT. Use plain HTTP or SOCKS5 only on trusted networks. If the upstream refuses a connection, the bridge closes it. Cloning a profile with proxy credentials is disabled.
+
+### Agent access over MCP
+
+Install Node.js 24 and run `npm install --no-save playwright-core@1.66.1` in a separate agent directory containing a copy of [server.cjs](mcp/server.cjs). Configure your MCP client to launch `node /absolute/path/server.cjs` over stdio. Supply the HTTPS `CDP_ENDPOINT` and full Bearer `CDP_AUTHORIZATION` via the client's private environment. Issue a dedicated grant for the main profile to each agent. This adapter is bound to one profile per process.
+
+The first action connects automatically. Use `browser_acquire`, `browser_renew` and `browser_release` for explicit control. The adapter releases after 120 seconds without a tool action. It supports navigation, tab selection, visible text, clicks, typing, waits, JavaScript and screenshots. Status reads the adapter's local connection state. Screenshots are returned directly.
+
+A profile accepts one service identity at a time, with up to two gateway connections for that grant. Other services and the desktop relay receive 409 while busy. New grants default to 30 days (1–365). Old grants remain valid until revoked. Ten failed authentication attempts from one address in a minute trigger 429 for the rest of that window. Raw loopback CDP bypasses control tracking and idle protection. Use the gateway for automation.
+
 ## Operations
 
 | Task | Instructions |
@@ -141,10 +163,12 @@ On the profile card, open **远程 CDP**. Enter a service name and the source IP
 | Change ports | Stop the profile and open **编辑配置**. Choose distinct desktop and CDP ports in the range 1024–65535. Conflicts leave the original ports unchanged |
 | Set a proxy or resource limits | HTTP, HTTPS and SOCKS5 proxies without credentials are supported. Blank or zero CPU and memory limits mean unlimited. Restart the profile to apply changes |
 | Monitor activity | Click **资源采样** for a snapshot or enable foreground refresh. **运行日志** shows recent events. Use `docker compose logs manager` for manager logs |
-| Back up and restore | Stop a profile and select **备份到本机**. Backups reside in `data/backups/` on the server. **备份恢复** creates a stopped profile with a new ID and new ports, leaving the original intact |
+| Idle policy | `Z_IDLE_SLEEP=600` pauses after 10 minutes. `Z_IDLE_CLOSE=2400` closes 40 minutes after last use. Values are in seconds, zero disables that threshold. Checks run every 10 seconds. `Z_MAX_RUNNING=2` includes paused containers |
 | Update Chromium | Open **内核版本** to check for updates. Optional daily checks read the registry manifest only and are off by default. Back up profiles, pull the image, then restart profiles one at a time. Pin a local version or switch back to the previous image as needed |
 
-Backups contain sensitive browser data. Restrict access and keep an off-host copy. Back up the common `Shared` directory separately. Clones and built-in backups exclude gateway grants. Rolling back an image cannot reverse browser data migrations.
+New profiles default to 1 CPU and 1536 MiB. Idle policies apply to new and designated main profiles. Active gateway or desktop connections prevent idle shutdown. Pausing keeps memory allocated. Authenticated gateway requests can wake idle profiles. After manual stop, start explicitly. Stop any non-browser workloads with the previous release before upgrading. Existing backups and Shared files stay on disk. Shared is no longer mounted. Take private offline snapshots of the data directory after clean shutdown. Rolling back an image cannot reverse browser data migrations.
+
+Use **空闲策略** on the local dashboard to adjust capacity and idle thresholds. Saved settings apply immediately and persist in `data/idle-policy.json`, overriding the environment. Lowering the limit leaves existing tasks running.
 
 ### Recovery and shutdown
 

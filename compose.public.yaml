@@ -1,0 +1,27 @@
+# Optional single TLS entry. Keep the manager and the CDP listener on loopback.
+services:
+  manager:
+    environment:
+      Z_CDP_BIND: "127.0.0.1"
+      Z_PUBLIC_ORIGIN: "${Z_PUBLIC_ORIGIN:?Set https origin including port}"
+      Z_EDGE_TOKEN: "${Z_EDGE_TOKEN:?Set private routing secret}"
+  edge:
+    image: python:3.12-alpine
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    user: "${Z_UID:-1000}:${Z_GID:-1000}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["python3", "-B", "/app/edge.py"]
+    environment:
+      Z_EDGE_BIND: "${Z_EDGE_BIND:-0.0.0.0}"
+      Z_PUBLIC_ORIGIN: "${Z_PUBLIC_ORIGIN}"
+      Z_EDGE_TOKEN: "${Z_EDGE_TOKEN}"
+      ENDLESS_PORT: "${ENDLESS_PORT:-8790}"
+      Z_CDP_PORT: "${Z_CDP_PORT:-9443}"
+      ENDLESS_USER: "${ENDLESS_USER:-admin}"
+      ENDLESS_PASSWORD: "${ENDLESS_PASSWORD}"
+    volumes:
+      - "${Z_ROOT}/edge.py:/app/edge.py:ro"
+      - "${Z_ROOT}/data/public-tls:/tls:ro"

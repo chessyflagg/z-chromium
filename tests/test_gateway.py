@@ -115,7 +115,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         await self.send("/json/version", self.bearer, 503)
 
     async def test_authorization_persistence_and_separation(self):
-        for invalid in ("", None, "::1", "0.0.0.0/0", "192.0.2.10/24"):
+        for invalid in ("", None, "::/0", "0.0.0.0/0", "192.0.2.10/24"):
             with self.assertRaises(ValueError):
                 self.grants.issue(PID, "invalid", invalid)
         with self.assertRaises(ValueError):
@@ -133,6 +133,31 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         await self.send("/json/version", self.bearer, 403)
         self.assertEqual(Grants(self.root).list(PID), [])
 
+    async def test_gateway_pause_persists_and_disconnects(self):
+        reader, _ = await self.send(self.path, self.bearer + UPGRADE, 101)
+        self.grants.set_enabled(False)
+        self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")
+        self.assertTrue(Grants(self.root).disabled)
+        await self.send("/json/version", self.bearer, 503)
+        self.grants.set_enabled(True)
+        self.assertFalse(Grants(self.root).disabled)
+        await self.send("/json/version", self.bearer)
+
+    async def test_rotation_preserves_scope_and_disconnects(self):
+        reader, _ = await self.send(self.path, self.bearer + UPGRADE, 101)
+        before = self.grants.list(PID)[0]
+        rotated = self.grants.rotate(PID, self.issued["id"])
+        self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")
+        await self.send("/json/version", self.bearer, 403)
+        new_auth = "Authorization: Bearer " + rotated["token"] + "\r\n"
+        await self.send("/json/version", new_auth)
+        self.assertEqual(Grants(self.root).list(PID)[0], dict(before, connections=0))
+        with self.assertRaises(ValueError):
+            self.grants.rotate("00000000", self.issued["id"])
+        next(iter(self.grants.records.values()))["expires"] = 0
+        with self.assertRaises(ValueError):
+            self.grants.rotate(PID, self.issued["id"])
+
     async def test_discovery_restart_relay_and_selective_revoke(self):
         version = json.loads(await self.send("/json/version/", self.bearer))
         self.assertEqual(version["webSocketDebuggerUrl"], f"ws://{HOST}:{self.port}{self.path}")
@@ -142,9 +167,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         first, writer = await self.send("/connect/" + self.token, UPGRADE + "Cookie: private\r\n", 101)
         second, _ = await self.send(self.path, self.bearer + UPGRADE, 101)
         other = self.grants.issue(PID, "other", HOST)
-        third, third_writer = await self.send("/connect/" + other["token"], UPGRADE, 101)
+        await self.send("/connect/" + other["token"], UPGRADE, 409)
         self.assertEqual(self.grants.list(PID)[0]["connections"], 2)
-        self.assertEqual(self.grants.counts()[PID], {"grants": 2, "connections": 3})
+        self.assertEqual(self.grants.counts()[PID], {"grants": 2, "connections": 2})
         for raw in self.received:
             self.assertIn(self.path.encode(), raw)
             self.assertNotIn(b"private", raw)
@@ -156,9 +181,36 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.to_thread(self.grants.revoke, PID, self.issued["id"])
         for reader in (first, second):
             self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")
+        third, third_writer = await self.send("/connect/" + other["token"], UPGRADE, 101)
         third_writer.write(b"ok")
         self.assertEqual(await asyncio.wait_for(third.readexactly(2), 2), b"ok")
         await self.send("/connect/" + self.token, UPGRADE, 403)
+
+    async def test_ipv6_and_expiration(self):
+        self.assertEqual(configuration("::1", 9443, "", self.root), ("http://[::1]:9443", None))
+        grant = self.grants.issue(PID, "six", "2001:db8::/64", 1)
+        digest = hashlib.sha256(grant["token"].encode()).hexdigest()
+        self.assertEqual(self.grants.authorize(digest, "2001:db8::1"), PID)
+        self.assertIsNone(self.grants.authorize(digest, HOST))
+        self.grants.records[digest]["expires"] = 1
+        self.assertIsNone(self.grants.authorize(digest, "2001:db8::1"))
+        with self.assertRaises(ValueError):
+            self.grants.issue(PID, "invalid", HOST, 0)
+
+    async def test_expiry_disconnects_active_socket(self):
+        import time
+        record = next(iter(self.grants.records.values()))
+        record["expires"] = time.time() + .5
+        reader, _ = await self.send(self.path, self.bearer + UPGRADE, 101)
+        self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")
+        await self.send("/json/version", self.bearer, 403)
+        self.assertFalse(self.gateway.controls.busy(PID))
+
+    async def test_rate_limit(self):
+        for _ in range(10):
+            await self.send("/json/version", status=401)
+        await self.send("/json/version", status=429)
+        self.assertFalse(self.received)
 
     async def test_gateway_configuration(self):
         for bind, host in [("0.0.0.0", ""), (HOST, "bad/path"), (HOST, "external.test")]:

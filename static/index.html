@@ -8,7 +8,7 @@
 <style>
   :root {
     --bg: #f5f6f8; --card: #fff; --raise: #f0f2f5; --text: #16181d; --muted: #6b7180; --line: #e3e5ea;
-    --accent: #4f7cff; --danger: #e5484d; --ok: #22b07d; --folder: #f2b33d;
+    --accent: #4f7cff; --danger: #e5484d; --ok: #22b07d;
     --shadow: 0 1px 2px #0000000d, 0 4px 16px #00000008; --menu-shadow: 0 8px 30px #0000001f;
   }
   @media (prefers-color-scheme: dark) {
@@ -52,12 +52,6 @@
   .menu .danger { color: var(--danger); }
   .menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 4px; }
 
-  .folders-label { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-  .folders { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .folder { display: grid; justify-items: center; gap: 4px; padding: 10px 4px 8px; background: var(--raise);
-            border-color: transparent; font-size: 13px; }
-  .folder:hover { border-color: var(--line); }
-  .folder svg { width: 30px; height: 30px; color: var(--folder); }
   .hint { font-size: 12px; color: var(--muted); margin-top: -6px; }
   .hint code { font-size: 11.5px; background: var(--raise); padding: 1px 5px; border-radius: 5px; user-select: all; }
 
@@ -68,16 +62,6 @@
   dialog h2 { margin: 0; font-size: 17px; }
   label, .field { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
   input[type=text] { font: inherit; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
-  input[type=color] { width: 100%; height: 36px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); padding: 2px; }
-  .kinds { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
-  .kind { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; color: var(--text); }
-  .kind:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-  .kind:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .kind input { position: absolute; opacity: 0; pointer-events: none; }
-  .kind span { font-size: 12px; color: var(--muted); }
-  .icon-row { display: flex; align-items: center; gap: 12px; }
-  .icon-row img { width: 56px; height: 56px; border-radius: 13px; object-fit: cover; }
-  .icon-row button { font-size: 13px; padding: 6px 10px; }
   .actions { display: flex; justify-content: flex-end; gap: 8px; }
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg);
            padding: 10px 16px; border-radius: 10px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
@@ -97,9 +81,6 @@
   button {font-size:14px;font-weight:500}
   input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0}
   .card {align-content:start;min-width:0;padding:18px;gap:12px}
-  .card:has(.pick:checked){border-color:var(--accent)}
-  .card .cdp {display:flex;justify-content:space-between;align-items:center;padding:10px 12px;font:13px ui-monospace,monospace}
-  .cdp::after {content:"复制";font:13px system-ui;color:var(--muted)}
   .menu {min-width:185px;max-height:min(460px,65vh);overflow:auto}
   .menu button {min-height:36px}
   .limits,.entry {display:flex;gap:10px;flex-wrap:wrap;align-items:center}
@@ -159,21 +140,64 @@
   <div class="grow"></div>
   <button id="sample">资源采样</button>
   <label style="display:flex;align-items:center"><input type="checkbox" id="live">每 20 秒采样</label>
+  <button id="gateway-switch" hidden>暂停网关</button>
+  <button id="policy" hidden>空闲策略</button>
+  <button id="retention" hidden>清理策略</button>
   <button id="images">内核版本</button>
-  <button id="backups" hidden>备份恢复</button>
-  <button id="events">运行日志</button>
+  <button id="notice" hidden>通知</button>
+  <button id="events">审计日志</button>
+  <button id="logout" hidden>退出</button>
   <button class="primary" id="new">＋ 新建实例</button>
 </header>
 <div class="tools">
   <input id="search" type="text" aria-label="搜索实例" placeholder="搜索名称、分组或端口">
-  <label><input type="checkbox" id="all">全选当前</label>
-  <span id="picked"></span>
-  <button data-batch="start">启动</button><button data-batch="stop">停止</button><button data-batch="restart">逐个重启</button>
   <span id="disk"></span>
 </div>
 <dialog id="panel"><div class="entry"><span id="panel-title"></span><button onclick="this.closest('dialog').close()">关闭</button></div>
+  <form id="filters" hidden>
+    <label>实例 ID<input id="audit-profile" maxlength="16" placeholder="全部实例"></label>
+    <label>操作者<input id="audit-actor" maxlength="80" placeholder="授权 ID、IP 或 admin"></label>
+    <label>从何时开始<input type="datetime-local" id="audit-since"></label>
+    <div class="actions"><button type="reset">重置</button><button>筛选</button></div>
+  </form>
   <div id="panel-content"></div><p id="panel-msg" role="status"></p></dialog>
+<div id="alerts" role="alert" class="tools danger" hidden></div>
 <main id="grid"></main>
+
+<dialog id="share">
+  <h2 id="share-title"></h2>
+  <p>仅授权当前浏览器，10 分钟后失效。链接持有人可直接使用，请勿转发给无关人员。</p>
+  <input type="password" readonly id="share-url" autocomplete="off" aria-label="临时链接">
+  <div class="actions"><button id="copy-share">复制</button><button id="visit">打开</button><button onclick="this.closest('dialog').close()">关闭</button></div>
+</dialog>
+<dialog id="notice-dialog"><form id="notice-form">
+  <h2>人工接管通知</h2><p>密码和令牌留空表示保留。更改通知服务器或登录账号时，请重新填写对应凭据。测试使用已保存的设置。</p>
+  <div id="notice-fields"></div><p id="notice-result" role="status"></p>
+  <div class="actions"><button type="button" id="send-test">测试</button><button type="button" onclick="this.closest('dialog').close()">关闭</button><button class="primary">保存</button></div>
+</form></dialog>
+<dialog id="retention-dialog">
+  <form id="retention-form">
+    <h2>清理策略</h2>
+    <p>仅处理已停止的受管实例。每项填 0 可关闭。主实例不会整份删除。</p>
+    <label>浏览器缓存保留天数<input id="cache-days" type="number" min="0" max="3650" required></label>
+    <label>下载文件保留天数<input id="download-days" type="number" min="0" max="3650" required></label>
+    <label>额外实例停用多少天后整份删除<input id="extra-days" type="number" min="0" max="3650" required></label>
+    <label><input type="checkbox" id="automatic"> 每小时自动执行，整份删除优先</label>
+    <p id="retention-error" role="alert"></p>
+    <div class="actions"><button type="button" id="retention-close">取消</button><button class="primary">保存</button></div>
+  </form>
+</dialog>
+<dialog id="policy-dialog">
+  <form id="policy-form">
+    <h2>空闲策略</h2>
+    <label>最大运行实例数<input id="capacity" type="number" required min="1"></label>
+    <label>空闲多少秒后休眠<input id="idle-sleep" type="number" required min="0"></label>
+    <label>空闲多少秒后关闭<input id="idle-close" type="number" required min="0"></label>
+    <p>两个时间均从最后使用结束算起，填 0 关闭对应策略。休眠仍占并发名额。仅对新实例和主实例生效。</p>
+    <p role="alert" id="policy-error"></p>
+    <div class="actions"><button type="button" onclick="this.closest('dialog').close()">取消</button><button class="primary">保存</button></div>
+  </form>
+</dialog>
 
 <dialog id="remote" aria-labelledby="remote-title">
   <div class="entry"><h2 id="remote-title">远程 CDP</h2>
@@ -185,10 +209,12 @@
   </div>
   <div id="remote-create" hidden>
     <h3>添加可信服务</h3>
-    <p>授权后可完全控制此浏览器，包括已登录的页面。请填写网关实际看到的来源 IPv4，尽量只允许单个地址。</p>
+    <p>授权后可完全控制此浏览器，包括已登录的页面。请填写网关实际看到的来源 IPv4 或 IPv6，尽量只允许单个地址。</p>
     <form id="remote-form">
       <label>服务名称<input type="text" id="service" maxlength="40" placeholder="例如 mclaw" autocomplete="off" required></label>
       <label>来源 IP 或 CIDR<input type="text" id="source" placeholder="例如 192.0.2.10" autocomplete="off" required></label>
+      <label><input type="checkbox" id="maintenance"> 允许维护本实例（启停、模式、网络、日志）</label>
+      <label>有效天数<input type="number" id="days" min="1" max="365" value="30" required></label>
       <button class="primary">生成授权</button>
     </form>
   </div>
@@ -205,24 +231,32 @@
   <div id="grant-list"></div>
 </dialog>
 
+<dialog id="proxy-dialog">
+  <form id="proxy-form" method="post" autocomplete="off">
+    <h2>代理认证</h2>
+    <p id="proxy-target"></p>
+    <label>代理账号<input id="proxy-user" required autocomplete="off"></label>
+    <label>代理密码<input id="proxy-pass" type="password" required autocomplete="new-password"></label>
+    <p id="proxy-error" role="alert"></p>
+    <div class="actions"><button type="button" id="proxy-close">取消</button>
+    <button type="button" id="proxy-clear">移除认证</button><button class="primary">保存</button></div>
+  </form>
+</dialog>
 <dialog id="dlg">
   <form method="dialog" id="form">
     <h2 id="dlg-title"></h2>
-    <div class="field" id="f-kind-field">实例类型
-      <div class="kinds">
-        <label class="kind"><input type="radio" name="kind" value="browser" checked>
-          <b>浏览器</b><span>独立 Chromium 与网页桌面</span></label>
-        <label class="kind"><input type="radio" name="kind" value="os">
-          <b>Linux 桌面</b><span>Ubuntu 桌面与应用（实验功能）</span></label>
-        <label class="kind"><input type="radio" name="kind" value="android">
-          <b>Android</b><span>Android 14 模拟器，需 KVM（实验功能）</span></label>
-        <label class="kind"><input type="radio" name="kind" value="windows">
-          <b>Windows</b><span>Windows 11，需 KVM，磁盘最高 64 GB（实验功能）</span></label>
-      </div>
-    </div>
     <label>名称 <input type="text" id="f-name" required maxlength="60" autocomplete="off"></label>
-    <label>颜色 <input type="color" id="f-color"></label>
+    <label><input type="checkbox" id="headless"> 无头运行</label>
+    <div class="hint">无头模式用于自动化。切换模式前请停止实例。</div>
     <div id="advanced">
+      <label>备注<input id="notes" maxlength="240"></label>
+      <label>标签<input id="tags" maxlength="100" placeholder="用逗号分隔"></label>
+      <label>User-Agent<input id="user_agent" maxlength="512" placeholder="留空使用浏览器默认值"></label>
+      <label>启动页 · 留空使用浏览器默认行为<input id="startup" maxlength="512" placeholder="about:blank"></label>
+      <div class="limits">
+        <label>语言<input id="language" maxlength="24" placeholder="zh-CN"></label>
+        <label>时区<input id="timezone" maxlength="60" placeholder="Asia/Shanghai"></label>
+      </div>
       <label>分组<input type="text" maxlength="40" id="group"></label>
       <div class="limits">
         <label>CPU 核数上限<input type="number" id="cpus" min="0" max="1024" step="0.1" placeholder="不限"></label>
@@ -234,14 +268,6 @@
       </div>
       <label>代理地址 · 不含账号密码<input type="text" id="proxy" placeholder="socks5://proxy.example:1080"></label>
       <div class="hint">上限留空或填 0 表示不限。端口需成对填写，仅在停止后可改。资源限制和代理在下次启动时生效。</div>
-    </div>
-    <div class="field" id="f-icon-field">图标
-      <div class="icon-row">
-        <img id="f-preview" alt="预览">
-        <button type="button" id="f-upload">上传图片</button>
-        <button type="button" id="f-remove">使用首字</button>
-        <input type="file" id="f-file" accept="image/*" hidden>
-      </div>
     </div>
     <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok" id="f-ok"></button></div>
   </form>
@@ -260,25 +286,16 @@
 <script>
 const ICONS = {
   gear: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
-  folder: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>',
   play: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 4l13 8-13 8z"/></svg>',
   stop: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
   edit: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
-  clone: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>',
-  apk: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>',
   lock: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
-  eye: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   trash: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
 };
-const FOLDER_HELP = {
-  Downloads: "打开下载目录",
-  Documents: "打开文档目录",
-  Shared: "公共文件夹",
-};
 const grid = document.getElementById("grid"), dlg = document.getElementById("dlg"), toastEl = document.getElementById("toast");
-let profiles = [], busy = new Set(), openMenu = null, localClient = false, gateway = "off", remoteCounts = {};
+let peer = "", edge = false, profiles = [], busy = new Set(), openMenu = null, localClient = false, gateway = "off", remoteCounts = {};
 
-const iconUrl = p => p.icon ? `/p/${p.id}/icon-192.png?v=${p.icon}` : `/p/${p.id}/icon.svg`;
+const iconUrl = p => `/p/${p.id}/icon.svg`;
 
 function toast(text) {
   toastEl.textContent = text; toastEl.classList.add("show");
@@ -289,38 +306,64 @@ async function api(path, method = "GET", body) {
   const r = await fetch(path, { method, headers: { "X-EndlessChrome": "1", "Content-Type": "application/json" },
                                 body: body && JSON.stringify(body) });
   const data = await r.json();
+  if (r.status === 401 && edge) location.reload();
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
 
-const picked = new Set();
-let samples = {}, sampling = false, batchBusy = false;
+let samples = {}, sampling = false;
 const browser = p => (p.kind || "browser") === "browser";
 function visible() {
   const q = $("search").value.trim().toLowerCase();
-  return profiles.filter(p => [p.name, p.group, p.ports.view, p.ports.cdp].join(" ").toLowerCase().includes(q));
+  return profiles.filter(p => [p.name, p.group, p.tags, p.notes, p.ports.view, p.ports.cdp].join(" ").toLowerCase().includes(q));
 }
 async function refresh() {
   try {
     const data = await api("/api/profiles");
-    profiles = data.profiles;
+    profiles = data.profiles.sort((a,b) => Number(!!b.main) - Number(!!a.main));
     $("images").textContent = data.image_update ? "内核版本 · 有更新" : "内核版本";
     $("images").classList.toggle("update", !!data.image_update);
     localClient = data.local_client;
+    $("notice").hidden = !localClient;
+    $("retention").hidden = !data.cleanup;
+    $("retention").onclick = () => {
+      $("cache-days").value = data.cleanup.cache;
+      $("download-days").value = data.cleanup.downloads;
+      $("extra-days").value = data.cleanup.extra;
+      $("automatic").checked = data.cleanup.automatic;
+      $("retention-error").textContent = "";
+      $("retention-dialog").showModal();
+    };
+    $("policy").hidden = !data.policy;
+    $("policy").onclick = () => {
+      $("capacity").value = data.policy.capacity;
+      $("idle-sleep").value = data.policy.sleep;
+      $("idle-close").value = data.policy.close;
+      $("policy-error").textContent = "";
+      $("policy-dialog").showModal();
+    };
+    peer = data.peer || "";
+    edge = data.edge;
+    $("logout").hidden = !edge;
     gateway = data.gateway;
+    $("alerts").textContent = (data.alerts || []).join(" · ");
+    $("alerts").hidden = !data.alerts?.length;
+    $("gateway-switch").hidden = !["on","paused"].includes(gateway);
+    $("gateway-switch").textContent = gateway === "paused" ? "恢复网关" : "暂停网关";
+    $("gateway-switch").onclick = async () => {
+      const enabled = gateway === "paused";
+      if (!confirm(enabled ? "恢复所有有效机器授权的访问？" : "断开所有机器连接并撤销 Agent 发起的协作？管理员仍可管理实例。")) return;
+      try { await api("/api/gateway","POST",{enabled}); await refresh(); }
+      catch(e) { toast(e.message); }
+    };
     remoteCounts = data.remote || {};
-    $("backups").hidden = !localClient;
-    for (const id of picked) if (!profiles.some(p => p.id === id)) picked.delete(id);
-    $("summary").textContent = `共 ${profiles.length} 个实例 · ${profiles.filter(p => p.running).length} 个运行中 · ${data.watch ? "每 " + data.watch + " 秒巡检" : "巡检关闭"}`;
+    $("summary").textContent = `共 ${profiles.length} 个实例 · ${profiles.filter(p => p.running && !p.sleeping).length} 个运行中 · ${profiles.filter(p => p.sleeping).length} 个休眠 · ${data.watch ? "每 " + data.watch + " 秒巡检" : "巡检关闭"}`;
     render();
   } catch (e) { toast(e.message); }
 }
 
 function render() {
   const list = visible();
-  $("picked").textContent = "已选 " + picked.size;
-  $("all").checked = !!list.length && list.every(p => picked.has(p.id));
-  document.querySelectorAll("[data-batch]").forEach(btn => btn.disabled = batchBusy || !picked.size || busy.size > 0);
   if (!list.length) {
     grid.innerHTML = profiles.length ? '<div class="empty">没有符合条件的实例</div>' :
       '<div class="empty">创建独立的 Chromium，分别保存登录状态、扩展和下载。<br><br><button class="primary" onclick="openDialog(\'new\')">新建第一个实例</button></div>';
@@ -333,39 +376,32 @@ function card(p) {
   const el = document.createElement("div"), b = busy.has(p.id);
   el.className = "card";
   el.innerHTML = `
-    <div class="top"><input type="checkbox" class="pick" aria-label="选择实例">
+    <div class="top">
       <img class="avatar" src="${iconUrl(p)}" alt="">
       <div class="who">
         <div class="name"></div>
-        <div class="status ${p.running ? "on" : ""}"><span class="dot"></span>${b ? "处理中…" : p.running ? "运行中" : "已停止"} · ${{ os: "Linux 桌面", android: "Android", windows: "Windows" }[p.kind] || "浏览器"}${p.tor ? " · 🧅 Tor" : ""}${p.locked ? " · 已锁定" : ""}</div>
+        <div class="status ${!p.sleeping && p.running ? "on" : ""}"><span class="dot"></span>${b ? "处理中…" : p.sleeping ? "休眠中" : p.running ? "运行中" : "已停止"} · ${p.main ? "主实例" : "浏览器"} · ${p.temporary_headed ? "临时有头" : p.mode === "headless" ? "无头" : "有头"}${p.busy ? " · 使用中" : ""}${p.tor ? " · 🧅 Tor" : ""}${p.locked ? " · 已锁定" : ""}</div>
       </div>
       <button class="gear" aria-label="实例设置" aria-haspopup="menu" aria-expanded="${openMenu === p.id}">${ICONS.gear}</button>
     </div>
-    <div class="metrics"></div><button class="primary open">打开桌面</button>
-    ${(p.kind || "browser") === "browser" ? '<button class="cdp folder" title="复制服务器回环地址"></button>' : ""}
+    <div class="metrics"></div>
+    ${localClient ? '<div class="limits"><button class="view-only">只读观看</button><button class="control">人工接管</button></div><div class="tickets"></div>' : ""}<button class="primary open">打开桌面</button>
     ${browser(p) && localClient ? '<button class="remote-link"><span class="dot"></span>远程 CDP<small></small></button>' : ""}
-    ${p.kind === "android" ? `<div class="hint">可从菜单安装 APK，或使用 <code>adb connect 127.0.0.1:${p.ports.cdp}</code></div>`
-    : p.kind === "windows" ? `<div class="hint">首次安装约需 20 分钟，打开桌面查看进度。</div>` : `<div class="folders-label">文件夹</div>
-    <div class="folders">${["Downloads", "Documents", "Shared"].map(f =>
-      `<button class="folder" data-f="${f}" title="${FOLDER_HELP[f]}">${ICONS.folder}${({Downloads:"下载",Documents:"文档",Shared:"共享"})[f]}</button>`).join("")}</div>
-    <div class="hint">共享目录对全部实例可见。</div>`}
     ${openMenu === p.id ? `<div class="menu" role="menu">
       <button role="menuitem" data-a="${p.running ? "stop" : "start"}">${p.running ? ICONS.stop + "停止" : ICONS.play + "启动"}</button>
+      ${p.running ? '<button role="menuitem" data-a="restart">重启</button>' : ""}
+      ${p.mode === "headless" && edge ? '<button role="menuitem" data-a="headed">切换有头模式</button>' : ""}
       ${browser(p) && p.running ? '<button role="menuitem" data-a="version">查看内核版本</button>' : ""}
-      ${browser(p) && localClient && !p.running ? '<button role="menuitem" data-a="backup">备份到本机</button>' : ""}
+      ${p.running ? '<button role="menuitem" data-a="' + (p.sleeping ? 'start">唤醒' : 'sleep">休眠') + '</button>' : ""}
+      ${localClient && !profiles.some(x => x.main) ? '<button role="menuitem" data-a="main">设为主实例</button>' : ""}
+      ${p.running && p.mode !== "headless" ? '<button role="menuitem" data-a="headless">切换无头模式</button>' : ""}
       <button role="menuitem" data-a="edit">${ICONS.edit}编辑配置</button>
-      <button role="menuitem" data-a="clone">${ICONS.clone}克隆</button>
       ${(p.kind || "browser") === "browser" ? `<button role="menuitem" data-a="tor">🧅 ${p.tor ? "关闭 Tor" : "启用 Tor"}</button>` : ""}
-      ${p.kind === "android" ? `<button role="menuitem" data-a="apk">${ICONS.apk}安装应用 (APK)…</button>` : ""}
-      <button role="menuitem" data-a="share">${ICONS.eye}复制只读观看链接</button>
-      ${localClient ? `<button role="menuitem" data-a="password">${ICONS.lock}${p.locked ? "修改实例密码" : "设置实例密码"}</button>` : ""}
-      <hr>
-      <button role="menuitem" class="danger" data-a="delete">${ICONS.trash}删除</button>
+      ${localClient && !edge ? `<button role="menuitem" data-a="password">${ICONS.lock}${p.locked ? "修改实例密码" : "设置实例密码"}</button>` : ""}
+      ${localClient && p.proxy && !p.running ? '<button role="menuitem" data-a="proxy-auth">代理认证</button>' : ""}
+      ${localClient && !p.running ? '<button role="menuitem" data-a="cleanup">预览文件清理</button>' : ""}
+      ${p.main ? "" : `<hr><button role="menuitem" class="danger" data-a="delete">${ICONS.trash}删除</button>`}
     </div>` : ""}`;
-  const pick = el.querySelector(".pick");
-  pick.checked = picked.has(p.id);
-  pick.disabled = batchBusy || b;
-  pick.onchange = () => { if (pick.checked) picked.add(p.id); else picked.delete(p.id); render(); };
   const h = p.health || {}, m = samples[p.id];
   if (!p.running && h.attempts && openMenu === p.id) {
     const cancel = document.createElement("button");
@@ -374,36 +410,58 @@ function card(p) {
     el.querySelector(".menu").prepend(cancel);
   }
   el.querySelector(".metrics").textContent = [
-    p.group, p.proxy && "代理已配置", p.cpus && p.cpus + " 核上限", p.memory && p.memory + " MiB 上限",
+    p.control?.controller && "控制者 " + p.control.controller, p.control?.viewers && (p.control.viewers + " 人观看"),
+    "ID " + p.id, p.group, p.tags, p.notes, p.proxy_auth ? "代理已认证配置" : p.proxy && "代理已配置", p.cpus && p.cpus + " 核上限", p.memory && p.memory + " MiB 上限",
     h.status, h.attempts && ("重试 " + h.attempts + "/3" + (h.attempts >= 3 ? " · 已暂停" : "")),
-    p.running && m && ("CPU " + m.cpu + " · 内存 " + m.memory)
+    p.last_used && "最后活跃 " + new Date(p.last_used*1000).toLocaleString(),
+    p.delete_after && "预计整份清理 " + new Date(p.delete_after*1000).toLocaleString(),
+    m?.disk_bytes != null && "目录 " + (m.disk_bytes/2**20).toFixed(1) + " MiB",
+    p.running && m?.cpu && ("CPU " + m.cpu + " · 内存 " + m.memory)
   ].filter(Boolean).join(" · ");
   el.querySelector(".name").textContent = el.querySelector(".name").title = p.name;
   el.querySelectorAll("button").forEach(btn => btn.disabled = b);
-  el.querySelector(".open").onclick = () => window.open(`/p/${p.id}/`, `ec-${p.id}`);
+  if (localClient) {
+    el.querySelector(".view-only").onclick = () => share(p,"watch");
+    el.querySelector(".control").onclick = () => share(p,"human");
+    const tickets = el.querySelector(".tickets");
+    for (const s of (p.sessions || []).filter(s => ["waiting","active"].includes(s.status))) {
+      const row = document.createElement("div"), btn = document.createElement("button");
+      row.className = "entry";
+      row.textContent = (s.kind === "watch" ? "观看" : "接管") + (s.status === "active" ? "中" : "待开启") + " · " + new Date(s.expires*1000).toLocaleTimeString();
+      btn.textContent = "撤销";
+      btn.onclick = async () => {
+        if (!confirm("撤销该链接并立即终止对应会话？")) return;
+        try { await api("/api/profiles/"+p.id+"/assist/"+s.id+"/cancel","POST"); refresh(); }
+        catch (e) { toast(e.message); }
+      };
+      if (s.status === "waiting" && s.owner) {
+        const renew = document.createElement("button");
+        renew.textContent = "处理 " + s.reason;
+        renew.onclick = () => { if (confirm("生成新链接会使通知中的原链接失效，继续？")) share(p,s.kind,s.id); };
+        row.append(renew);
+      }
+      row.append(btn);
+      tickets.append(row);
+    }
+    if (!tickets.children.length) tickets.hidden = true;
+  }
+  const open = el.querySelector(".open");
+  if (edge) {
+    open.hidden = true;
+  } else if (p.mode === "headless") {
+    open.textContent = p.sleeping ? "唤醒无头浏览器" : p.running ? "切换有头模式" : "启动无头浏览器";
+    open.onclick = () => act(p, p.running && !p.sleeping ? "headed" : "start");
+  } else open.onclick = () => window.open(`/p/${p.id}/`, `ec-${p.id}`);
   el.querySelector(".gear").onclick = e => { e.stopPropagation(); openMenu = openMenu === p.id ? null : p.id; render();
                                              grid.querySelector(".menu button")?.focus(); };
-  const cdp = el.querySelector(".cdp");
   const remote = el.querySelector(".remote-link");
   if (remote) {
     remote.classList.toggle("on", gateway === "on");
     const counts = remoteCounts[p.id];
     const label = counts ? counts.grants + " 项授权 · " + counts.connections + " 个连接" : "添加授权";
-    remote.querySelector("small").textContent = {on:label,off:"网关未启用",error:"网关异常"}[gateway] + " →";
+    remote.querySelector("small").textContent = {on:label,off:"网关未启用",paused:"访问已暂停",error:"网关异常"}[gateway] + " →";
     remote.onclick = () => openRemote(p);
   }
-  if (cdp) {
-    const url = "http://127.0.0.1:" + Number(p.ports.cdp);
-    cdp.textContent = "CDP  " + url;
-    cdp.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(url);
-        toast("已复制宿主机 CDP 地址");
-      } catch { window.prompt("宿主机 CDP 地址", url); }
-    };
-  }
-  el.querySelectorAll(".folder[data-f]").forEach(btn =>
-    btn.onclick = () => api(`/api/profiles/${p.id}/folder/${btn.dataset.f}`, "POST").catch(e => toast(e.message)));
   el.querySelectorAll(".menu button").forEach(btn => btn.onclick = () => { openMenu = null; render(); act(p, btn.dataset.a); });
   return el;
 }
@@ -411,34 +469,39 @@ function card(p) {
 document.addEventListener("click", e => { if (openMenu && !e.target.closest(".menu")) { openMenu = null; render(); } });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && openMenu) { openMenu = null; render(); } });
 
+let proxyTarget;
+$("proxy-dialog").onclose = () => { $("proxy-form").reset(); proxyTarget = null; };
+$("proxy-close").onclick = () => $("proxy-dialog").close();
+async function saveProxyAuth(form) {
+  try {
+    await api("/api/profiles/"+proxyTarget.id+"/proxy-secret","POST",form);
+    $("proxy-dialog").close();
+    refresh();
+  } catch(e) { $("proxy-error").textContent = e.message; }
+}
+$("proxy-form").onsubmit = e => {
+  e.preventDefault();
+  saveProxyAuth({proxy:proxyTarget.proxy,user:$("proxy-user").value,password:$("proxy-pass").value});
+};
+$("proxy-clear").onclick = () => { if (confirm("移除账号密码后将使用匿名代理，继续？")) saveProxyAuth({clear:true}); };
 async function act(p, a) {
-  if (a === "edit" || a === "clone") return openDialog(a, p);
-  if (a === "version" || a === "backup") {
-    if (a === "backup" && !confirm("将实例连同登录数据复制到服务器的备份目录？请预留足够的磁盘空间。")) return;
+  if (a === "proxy-auth") {
+    proxyTarget = p;
+    $("proxy-target").textContent = p.name+" · "+p.proxy+(p.proxy.startsWith("https:") ? "" : " · 此协议不会加密代理凭据，仅限可信网络");
+    $("proxy-error").textContent = "";
+    $("proxy-clear").hidden = !p.proxy_auth;
+    return $("proxy-dialog").showModal();
+  }
+  if (a === "edit") return openDialog(a, p);
+  if (a === "main" && !confirm("将此浏览器设为长期保留的主实例，并启用空闲策略？")) return;
+  if (["headed","headless","restart"].includes(a) && !confirm("即将重启浏览器，未提交的页面内容可能丢失。继续？")) return;
+  if (a === "version") {
     busy.add(p.id); render();
     try {
-      const r = await api("/api/profiles/" + p.id + "/" + a, a === "backup" ? "POST" : "GET");
-      toast(a === "backup" ? "备份完成" : r.version);
+      toast((await api(`/api/profiles/${p.id}/version`)).version);
     } catch (e) { toast(e.message); }
     finally { busy.delete(p.id); refresh(); }
     return;
-  }
-  if (a === "apk") {
-    const input = Object.assign(document.createElement("input"), { type: "file", accept: ".apk" });
-    input.onchange = async () => {
-      const file = input.files[0];
-      if (!file) return;
-      busy.add(p.id); render();
-      toast(`正在为 ${p.name} 安装 ${file.name}…`);
-      try {
-        const r = await fetch(`/api/profiles/${p.id}/apk`, { method: "POST", body: file,
-                                headers: { "X-EndlessChrome": "1", "Content-Type": "application/vnd.android.package-archive" } });
-        const d = await r.json();
-        toast(r.ok ? `${p.name} 已安装 ${file.name}` : `安装失败，${d.error}`);
-      } catch (e) { toast(e.message); }
-      busy.delete(p.id); refresh();
-    };
-    return input.click();
   }
   if (a === "password") {
     pwTarget = p;
@@ -446,11 +509,7 @@ async function act(p, a) {
     document.getElementById("pw-remove").hidden = !p.locked;
     return document.getElementById("pwdlg").showModal();
   }
-  if (a === "share") {
-    const link = `${location.origin}/p/${p.id}/?watch`;
-    return navigator.clipboard.writeText(link).then(() => toast("已复制只读观看链接"),
-                                                    () => toast(link));
-  }
+  if (a === "tor" && p.busy) return toast("请先结束当前连接");
   if (a === "tor") {  // Tor is set up when the box boots, so a running box restarts
     busy.add(p.id); render();
     try {
@@ -460,36 +519,104 @@ async function act(p, a) {
     } catch (e) { toast(e.message); }
     busy.delete(p.id); return refresh();
   }
-  if (a === "delete" && !confirm(`删除「${p.name}」和全部登录数据、下载及文档？`)) return render();
   busy.add(p.id); render();
   try {
-    if (a === "delete") await api(`/api/profiles/${p.id}`, "DELETE");
+    if (a === "cleanup") {
+      const url = "/api/profiles/"+p.id+"/cleanup";
+      const preview = await api(url,"POST",{});
+      if (!preview.scope.count) toast("没有到期文件");
+      else if (confirm("将删除「"+p.name+"」中 "+preview.scope.count+" 个到期缓存和下载文件，共 "+preview.scope.bytes+" 字节。继续？")) {
+        await api(url,"POST",{confirmation:preview.confirmation});
+        toast("文件已清理");
+      }
+    } else if (a === "delete") {
+      const url = `/api/profiles/${p.id}`;
+      const preview = await api(url, "DELETE", {});
+      if (confirm(`删除「${preview.scope.name}」及其全部登录数据、下载、文档和 ${preview.scope.grants.length} 项授权？此操作无法撤回。`)) {
+        await api(url, "DELETE", {confirmation:preview.confirmation});
+      }
+    }
     else await api(`/api/profiles/${p.id}/${a}`, "POST");
   } catch (e) { toast(e.message); }
   busy.delete(p.id); refresh();
 }
 
-// ---------- icon upload: crop to a centred square and export favicon + app sizes in the browser ----------
-async function toPngs(file) {
-  const img = new Image();
-  img.src = URL.createObjectURL(file);
-  await img.decode();
-  const w = img.naturalWidth || 512, h = img.naturalHeight || 512, side = Math.min(w, h);
-  const out = {};
-  for (const s of [48, 192, 512]) {
-    const c = document.createElement("canvas");
-    c.width = c.height = s;
-    const g = c.getContext("2d");
-    g.imageSmoothingQuality = "high";
-    g.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, s, s);
-    out[s] = c.toDataURL("image/png").split(",")[1];
-  }
-  URL.revokeObjectURL(img.src);
-  return out;
-}
-
-let mode, target, iconChange;  // iconChange: undefined = untouched, null = back to letters, object = new PNGs
+let mode, target;
 const $ = id => document.getElementById(id);
+$("retention-close").onclick = () => $("retention-dialog").close();
+$("retention-form").onsubmit = async e => {
+  e.preventDefault();
+  const automatic = $("automatic").checked;
+  if (automatic && !confirm("以后将按保留期自动删除文件和符合条件的额外实例，删除后无法撤回。确认启用？")) return;
+  try {
+    await api("/api/cleanup-policy","POST",{automatic,cache:Number($("cache-days").value),
+      downloads:Number($("download-days").value),extra:Number($("extra-days").value)});
+    $("retention-dialog").close();
+    refresh();
+  } catch(e) { $("retention-error").textContent=e.message; }
+};
+$("policy-form").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api("/api/idle-policy", "POST", { capacity: Number($("capacity").value),
+      sleep: Number($("idle-sleep").value), close: Number($("idle-close").value) });
+    $("policy-dialog").close();
+    toast("空闲策略已保存");
+    refresh();
+  } catch (err) { $("policy-error").textContent = err.message; }
+};
+async function share(p,kind,id) {
+  try {
+    const data = await api("/api/profiles/"+p.id+"/assist"+(id?"/"+id+"/renew":""),"POST",{kind});
+    $("share-title").textContent = p.name + (kind === "watch" ? " · 只读观看" : " · 人工接管");
+    $("share-url").value = location.origin+"/assist#"+data.token;
+    $("share").showModal();
+  } catch(e) { toast(e.message); }
+}
+$("share").onclose = () => { $("share-url").value = ""; refresh(); };
+$("visit").onclick = () => window.open($("share-url").value,"_blank","noopener,noreferrer");
+$("copy-share").onclick = async () => {
+  try { await navigator.clipboard.writeText($("share-url").value); toast("已复制临时链接"); }
+  catch { $("share-url").select(); }
+};
+$("notice").onclick = async () => {
+  try {
+    const values = await api("/api/notifications");
+    const wrap = $("notice-fields");
+    wrap.replaceChildren();
+    for (const [k,v] of Object.entries(values)) {
+      const options = k.endsWith("_ENABLED") || k === "ONEBOT_AT_ADMIN" ? ["false","true"] :
+        k === "SMTP_TLS" ? ["tls","starttls"] : k === "ONEBOT_TARGET_TYPE" ? ["group","private"] : null;
+      const label = document.createElement("label"), field = document.createElement(options ? "select" : "input");
+      label.textContent = k;
+      field.name = k;
+      if (options) options.forEach(s => field.add(new Option(s,s)));
+      else field.type = typeof v === "boolean" ? "password" : "text";
+      if (typeof v === "boolean") field.placeholder = v ? "已配置" : "尚未设置";
+      else field.value = v;
+      field.autocomplete = "off";
+      label.append(field);
+      wrap.append(label);
+    }
+    $("notice-result").textContent = "";
+    $("notice-dialog").showModal();
+  } catch(e) { toast(e.message); }
+};
+$("notice-dialog").onclose = () => $("notice-fields").replaceChildren();
+$("notice-form").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api("/api/notifications","POST",Object.fromEntries(new FormData(e.target)));
+    $("notice-dialog").close(); toast("通知配置已保存");
+  } catch(err) { $("notice-result").textContent = err.message; }
+};
+$("send-test").onclick = async () => {
+  if (!confirm("向已配置的接收方发送测试通知？")) return;
+  try {
+    const result = await api("/api/notifications/test","POST");
+    $("notice-result").textContent = Object.entries(result).map(r => r.join(" ")).join(" · ") || "未开启通知";
+  } catch(e) { $("notice-result").textContent = e.message; }
+};
 let remoteProfile, remoteBusy = false, issuedId = "", remoteCheck = 0, remoteHealth = "";
 function remoteMessage(text = "", error = false) {
   $("remote-msg").textContent = text;
@@ -498,13 +625,14 @@ function remoteMessage(text = "", error = false) {
 function clearIssued() {
   issuedId = $("issued-header").value = $("issued-url").value = "";
   $("issued").hidden = true;
-  $("remote-create").hidden = !$("remote-address").textContent;
+  $("remote-create").hidden = !$("remote-address").textContent || gateway === "paused";
 }
 function openRemote(p) {
   remoteProfile = p;
   remoteHealth = "";
   $("remote-title").textContent = "远程 CDP · " + p.name;
   $("remote-form").reset();
+  $("source").placeholder = peer ? "当前来源 " + peer : "例如 192.0.2.10";
   $("remote-address").textContent = $("remote-note").textContent = "";
   $("remote-location").hidden = true;
   $("remote-mode").textContent = "正在读取网关状态…";
@@ -519,13 +647,13 @@ function showAccess(state) {
   if (issuedId && !grants.some(g => g.id === issuedId)) clearIssued();
   remoteCounts[remoteProfile.id] = grants.length ? {grants:grants.length,
     connections:grants.reduce((n,g) => n + g.connections,0)} : null;
-  gateway = endpoint ? "on" : state.error ? "error" : "off";
+  gateway = endpoint ? (state.paused ? "paused" : "on") : state.error ? "error" : "off";
   $("remote-address").textContent = endpoint;
   $("remote-location").hidden = !endpoint;
-  $("remote-create").hidden = !endpoint || !!issuedId;
-  $("remote-mode").textContent = endpoint ? (endpoint.startsWith("https:") ? "TLS 网关已启用" : "仅本机测试") + remoteHealth :
+  $("remote-create").hidden = !endpoint || !!issuedId || state.paused;
+  $("remote-mode").textContent = state.paused ? "机器访问已暂停" : endpoint ? (endpoint.startsWith("https:") ? "TLS 网关已启用" : "仅本机测试") + remoteHealth :
     state.error ? "网关启动失败" : "网关未启用";
-  $("remote-note").textContent = state.error || (endpoint ? "通过网关访问，无需转发实例端口。" :
+  $("remote-note").textContent = state.paused ? "已暂停机器访问。可在面板顶部恢复。" : state.error || (endpoint ? "通过网关访问，无需转发实例端口。" :
     "本机 CDP 可照常使用。要跨机接入，请在服务器配置 Z_CDP_BIND、Z_CDP_HOST 和 TLS 证书，再重启管理端。详见 README 的远程 CDP 章节。");
   $("grant-title").textContent = "服务授权 · " + grants.length;
   const list = $("grant-list");
@@ -540,18 +668,28 @@ function showAccess(state) {
     const detail = document.createElement("small"), revoke = document.createElement("button");
     row.className = "entry";
     label.textContent = g.name + " · " + g.connections + " 个连接";
-    detail.textContent = g.source + " · 创建于 " + new Date(g.created * 1000).toLocaleString();
+    detail.textContent = (g.maintenance ? "维护 · " : "浏览 · ") + g.source + " · 创建于 " + new Date(g.created * 1000).toLocaleString() + (g.expires ? " · 到期 " + new Date(g.expires * 1000).toLocaleString() : " · 旧授权无期限");
     label.append(detail);
     revoke.className = "danger";
     revoke.textContent = "撤销";
     revoke.onclick = () => {
       if (confirm("撤销「" + g.name + "」的授权并断开它的现有连接？")) loadRemote(g.id + "/revoke");
     };
-    row.append(label, revoke);
+    row.append(label);
+    if (endpoint && !state.paused && (!g.expires || g.expires * 1000 > Date.now())) {
+      const rotate = document.createElement("button");
+      rotate.textContent = "轮换";
+      rotate.onclick = () => {
+        if (confirm("轮换「" + g.name + "」的凭据？旧凭据、连接和协作链接将立即失效。权限和到期时间不变。")) loadRemote(g.id + "/rotate");
+      };
+      row.append(rotate);
+    }
+    row.append(revoke);
     list.append(row);
   }
 }
 async function checkRemoteHealth(base) {
+  if (edge) return;
   const check = ++remoteCheck;
   let status;
   try {
@@ -571,7 +709,8 @@ async function loadRemote(action = "", body) {
   remoteMessage("正在处理…");
   try {
     const state = action ? await api(base + "/remote/" + action, "POST", body) : await api(base + "/remote");
-    if (action === "issue") {
+    if (action === "issue" || action.endsWith("/rotate")) {
+      $("maintenance").checked = false;
       issuedId = state.id;
       $("issued-header").value = "Bearer " + state.token;
       $("issued-url").value = state.url;
@@ -579,14 +718,14 @@ async function loadRemote(action = "", body) {
       $("remote-form").reset();
     }
     showAccess(state);
-    remoteMessage(action ? (action === "issue" ? "授权已生成，请保存凭据。" : "已撤销授权。") : "");
-    if (!action && state.endpoint) checkRemoteHealth(base);
+    remoteMessage(action ? (state.token ? "授权已生成，请保存凭据。" : "已撤销授权。") : "");
+    if (!action && state.endpoint && !state.paused) checkRemoteHealth(base);
   } catch (e) { remoteMessage(e.message, true); }
   finally { remoteBusy = false; disable(false); }
 }
 $("remote-form").onsubmit = e => {
   e.preventDefault();
-  loadRemote("issue", {name:$("service").value.trim(),source:$("source").value.trim()});
+  loadRemote("issue", {name:$("service").value.trim(),source:$("source").value.trim(),days:Number($("days").value),maintenance:$("maintenance").checked});
 };
 $("remote-close").onclick = () => $("remote").close();
 $("remote").oncancel = e => { if (remoteBusy) e.preventDefault(); };
@@ -601,78 +740,45 @@ for (const [button, field] of [["copy-base","remote-address"],["copy-header","is
   };
 }
 
-function showPreview() {
-  $("f-preview").src = iconChange ? "data:image/png;base64," + iconChange[192]
-    : iconChange === null || !target?.icon || mode !== "edit" ? letterPreview() : iconUrl(target);
-  $("f-remove").hidden = !(iconChange || (iconChange === undefined && mode === "edit" && target?.icon));
-}
-
-function letterPreview() {
-  const words = $("f-name").value.match(/[\p{L}\p{N}_]+/gu) || ["?"];
-  const txt = (words[0][0] + (words[1]?.[0] ?? words[0].slice(1, 2))).toUpperCase();
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="${$("f-color").value}"/>` +
-              `<text x="256" y="256" dy=".35em" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-weight="700" font-size="220" fill="#fff">${txt}</text></svg>`;
-  return "data:image/svg+xml," + encodeURIComponent(svg);
-}
-
 function openDialog(m, p) {
-  mode = m; target = p; iconChange = undefined;
-  const titles = { new: ["新建实例", "创建并启动"], edit: ["编辑实例", "保存"], clone: [`克隆「${p?.name}」`, "克隆"] };
-  $("dlg-title").textContent = titles[m][0];
-  $("f-ok").textContent = titles[m][1];
-  $("f-name").value = m === "edit" ? p.name : m === "clone" ? `${p.name} 副本` : "";
-  $("f-color").value = m === "edit" ? p.color :
-    ["#4f7cff", "#ff6b4f", "#22b07d", "#b55cff", "#ffb020", "#ff4f9a", "#14a8c4"][Math.floor(Math.random() * 7)];
-  $("f-icon-field").hidden = m === "clone";  // a clone keeps the original's icon
-  $("f-kind-field").hidden = m !== "new";    // a profile's type is fixed once created
-  if (m === "new") $("form").elements.kind.value = "browser";
-  for (const k of ["cpus","memory","proxy","group"]) $(k).value = m === "edit" ? p[k] || "" : "";
+  mode = m; target = p;
+  $("dlg-title").textContent = p ? "编辑实例" : "新建浏览器";
+  $("f-ok").textContent = p ? "保存" : "创建";
+  $("f-name").value = p?.name || "";
+  $("headless").checked = p?.mode === "headless";
+  $("headless").disabled = !!p?.running;
+  for (const k of ["cpus","memory","proxy","group","notes","tags","language","timezone","startup","user_agent"]) $(k).value = p ? p[k] ?? "" : ({cpus:1,memory:1536,startup:"about:blank"}[k] ?? "");
   for (const k of ["view","cdp"]) {
     $(k).value = m === "edit" && browser(p) ? p.ports[k] : "";
     $(k).disabled = !!p?.running;
   }
-  $("form").onchange = () => {
-    $("advanced").hidden = m === "clone" || (m === "edit" ? !browser(p) : $("form").elements.kind.value !== "browser");
-  };
-  $("form").onchange();
   dlg.returnValue = "";
-  showPreview();
   dlg.showModal();
 }
 
-$("f-name").oninput = $("f-color").oninput = showPreview;
-$("f-upload").onclick = () => $("f-file").click();
-$("f-remove").onclick = () => { iconChange = null; showPreview(); };
-$("f-file").onchange = async () => {
-  const file = $("f-file").files[0];
-  $("f-file").value = "";
-  if (!file) return;
-  try { iconChange = await toPngs(file); showPreview(); } catch { toast("无法读取图片"); }
-};
-
 dlg.addEventListener("close", async () => {
   if (dlg.returnValue !== "ok") return;
-  const name = $("f-name").value.trim(), color = $("f-color").value, icon = iconChange, kind = $("form").elements.kind.value;
+  const name = $("f-name").value.trim();
   if (!name) return;
   const key = target?.id || "new";
   busy.add(key); render();
   try {
-    const options = $("advanced").hidden ? {} : {
+    const options = {
+      mode: $("headless").checked ? "headless" : "headed",
       cpus: Number($("cpus").value), memory: Number($("memory").value),
+      notes: $("notes").value.trim(), tags: $("tags").value.trim(),
+      user_agent: $("user_agent").value.trim(), startup: $("startup").value.trim(), language: $("language").value.trim(), timezone: $("timezone").value.trim(),
       proxy: $("proxy").value.trim(), group: $("group").value.trim()
     };
-    if (!$("advanced").hidden && !$("cdp").disabled && ($("cdp").value || $("view").value)) {
+    if (!$("cdp").disabled && ($("cdp").value || $("view").value)) {
       options.ports = {cdp:Number($("cdp").value),view:Number($("view").value)};
     }
     let id = target?.id;
-    if (mode === "edit") await api(`/api/profiles/${id}`, "PATCH", { name, color, ...options });
+    if (mode === "edit") await api(`/api/profiles/${id}`, "PATCH", { name, ...options });
     else {
-      toast(mode === "clone" ? `正在克隆 ${target.name}…` : `正在创建 ${name}，首次启动需下载镜像…`);
-      id = (await api("/api/profiles", "POST", { name, color, kind, ...options, clone_of: mode === "clone" ? target.id : undefined })).id;
+      await api("/api/profiles", "POST", { name, ...options });
+      toast(`${name} 已创建，可按需启动`);
     }
-    if (icon) await api(`/api/profiles/${id}/icon`, "POST", icon);
-    if (icon === null) await api(`/api/profiles/${id}/icon`, "DELETE");
-    if (mode !== "edit") toast(`${name} 已创建`);
   } catch (e) { toast(e.message); }
   busy.delete(key); refresh();
 });
@@ -689,12 +795,9 @@ document.getElementById("pwdlg").addEventListener("close", async e => {
   refresh();
 });
 
+$("logout").onclick = async () => { await api("/logout","POST"); location.replace("/"); };
 $("new").onclick = () => openDialog("new");
-$("search").oninput = () => { picked.clear(); render(); };
-$("all").onchange = () => {
-  for (const p of visible()) $("all").checked ? picked.add(p.id) : picked.delete(p.id);
-  render();
-};
+$("search").oninput = render;
 
 async function sample() {
   if (sampling) return;
@@ -710,43 +813,6 @@ async function sample() {
 }
 $("sample").onclick = sample;
 $("live").onchange = () => { if ($("live").checked) sample(); };
-
-async function batch(action) {
-  const list = profiles.filter(p => picked.has(p.id) && (action === "start" ? !p.running : p.running));
-  if (!list.length) return toast("所选实例无需执行此操作");
-  const verb = {restart:"重启",stop:"停止",start:"启动"}[action];
-  if (!confirm("依次" + verb + " " + list.length + " 个实例？遇到错误将暂停。")) return;
-  batchBusy = true;
-  $("all").disabled = true;
-  list.forEach(p => busy.add(p.id));
-  render();
-  try {
-    for (const p of list) {
-      const base = "/api/profiles/" + p.id;
-      if (action !== "start") await api(base + "/stop", "POST");
-      if (action !== "stop") {
-        await api(base + "/start", "POST");
-        if (browser(p)) {
-          const end = Date.now() + 180000;
-          while (!(await api(base + "/cdp")).ready) {
-            if (Date.now() >= end) throw Error(p.name + " 的 CDP 尚未就绪，批量操作暂停");
-            await new Promise(resolve => setTimeout(resolve, 3000));
-          }
-        }
-      }
-      busy.delete(p.id); picked.delete(p.id);
-      await refresh();
-    }
-    toast("批量操作完成");
-  } catch (e) { toast(e.message); }
-  finally {
-    batchBusy = false;
-    $("all").disabled = false;
-    list.forEach(p => busy.delete(p.id));
-    refresh();
-  }
-}
-document.querySelectorAll("[data-batch]").forEach(btn => btn.onclick = () => batch(btn.dataset.batch));
 
 function entry(title, detail, actions = []) {
   const row = document.createElement("div");
@@ -804,31 +870,27 @@ function scheduleControls(state) {
   $("panel-content").append(form);
 }
 
+$("filters").onsubmit = e => { e.preventDefault(); panel("events"); };
+$("filters").onreset = () => setTimeout(() => panel("events"), 0);
 let panelBusy = false;
 async function panel(kind, op = "") {
   if (panelBusy) return;
   panelBusy = true;
   const box = $("panel"), content = $("panel-content"), msg = $("panel-msg");
-  $("panel-title").textContent = {events:"运行日志 · 最近 200 条",images:"Chromium 镜像",backups:"本机备份"}[kind];
+  $("panel-title").textContent = {events:"审计日志 · 最近 200 条",images:"Chromium 镜像"}[kind];
   content.replaceChildren();
   msg.textContent = "正在处理…";
   if (!box.open) box.showModal();
   try {
-    const data = await api("/api/" + kind + op, op ? "POST" : "GET");
+    $("filters").hidden = kind !== "events";
+    const since = $("audit-since").value;
+    const query = kind === "events" ? "?" + new URLSearchParams({profile:$("audit-profile").value.trim(),
+      actor:$("audit-actor").value.trim(),since:since ? Math.floor(new Date(since).getTime()/1000) : 0}) : "";
+    const data = await api("/api/" + kind + op + query, op ? "POST" : "GET");
     msg.textContent = "";
     if (kind === "events") {
-      if (!data.length) msg.textContent = "管理端启动后暂无记录";
-      data.forEach(e => entry(e.message, new Date(e.time*1000).toLocaleString() + " · " + (profiles.find(p => p.id === e.id)?.name || e.id)));
-    } else if (kind === "backups") {
-      if (op) { await refresh(); return; }
-      msg.textContent = "停止浏览器后可从实例菜单创建备份。恢复将创建独立的已停止实例，保留原实例。";
-      for (const item of data) {
-        const apply = action => {
-          if (confirm(action === "delete" ? "永久删除这份备份？" : "用这份备份创建新实例？"))
-            panel(kind, "/" + item.id + "/" + action);
-        };
-        entry(item.name, new Date(item.time*1000).toLocaleString(), [["恢复", () => apply("restore")],["删除", () => apply("delete")]]);
-      }
+      if (!data.length) msg.textContent = "没有符合条件的记录";
+      data.forEach(e => entry(e.message, (e.actor || "manager") + " · " + new Date(e.time*1000).toLocaleString() + " · " + (profiles.find(p => p.id === e.id)?.name || e.id)));
     } else {
       const short = id => id ? id.replace("sha256:", "").slice(0,12) : "无";
       const act = (verb, path) => [verb, () => {
@@ -840,15 +902,14 @@ async function panel(kind, op = "") {
                        ...(data.previous ? [act("回到上一版","previous")] : [])] : []);
       scheduleControls(data.schedule);
       if (op) refresh();
-      msg.textContent = "定时检查仅查询镜像仓库。镜像选择对后续启动生效，建议先备份，再逐个重启。实际内核版本可在实例设置菜单查看。";
+      msg.textContent = "定时检查仅查询镜像仓库。镜像选择对后续启动生效，建议先离线快照，再逐个重启。实际内核版本可在实例设置菜单查看。";
     }
   } catch (e) { msg.textContent = e.message; }
   finally {
     panelBusy = false;
-    if (kind === "backups" && op && !msg.textContent) panel("backups");
   }
 }
-for (const k of ["events","images","backups"]) $(k).onclick = () => panel(k);
+for (const k of ["events","images"]) $(k).onclick = () => panel(k);
 refresh();
 setInterval(() => {
   if (!document.hidden && !busy.size && !openMenu && !document.querySelector("dialog[open]")) {

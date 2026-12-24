@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{NAME}}</title>
 <meta name="theme-color" content="{{COLOR}}">
-<link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="{{FAVICON}}">
 <link rel="apple-touch-icon" href="{{ICON}}">
 <style>
@@ -38,23 +37,15 @@
 <script>
 const id = "{{ID}}", msg = document.getElementById("msg"), gone = document.getElementById("gone");
 const api = (path, method = "GET") => fetch(path, { method, headers: { "X-EndlessChrome": "1" } }).then(r => r.json());
-let frame, kind = "browser";
+let frame;
 
 function show(watching) {
   history.replaceState(null, "", watching ? "?watch" : location.pathname);
   gone.hidden = true;
   frame?.remove();
   frame = document.createElement("iframe");
-  // android/windows: noVNC (shared by default, so several people can control at once; view_only for watchers)
-  // windows loads / because it shows the install progress there, then reloads the same URL as noVNC
-  // others: #shared = Selkies' read-only viewer, which never kicks the person in control
-  // path must always be passed: noVNC remembers it in localStorage, shared by every box on this origin.
-  // android's noVNC resolves it from the site root, dockur's newer one relative to the page.
-  const vnc = `autoconnect=1&reconnect=1&resize=scale${watching ? "&view_only=1" : ""}&path=`;
-  frame.src = kind === "android" ? `/v/${id}/vnc.html?${vnc}v/${id}/websockify`
-    : kind === "windows" ? `/v/${id}/?${vnc}websockify`
-    : `/v/${id}/${watching ? "#shared" : ""}`;
-  frame.allow = "clipboard-read; clipboard-write; fullscreen; autoplay; microphone; camera; gamepad; keyboard-map; screen-wake-lock";
+  frame.src = `/v/${id}/${watching ? "#shared" : ""}`;
+  frame.allow = "clipboard-read; clipboard-write; fullscreen; autoplay";
   document.body.prepend(frame);
   frame.focus();
   document.getElementById("badge")?.remove();
@@ -74,8 +65,8 @@ document.getElementById("watch").onclick = () => show(true);
 async function boot() {
   let p = await api(`/api/profiles/${id}`);
   if (p.error) { msg.textContent = "实例不存在或不可用"; return; }
-  kind = p.kind || "browser";
-  if (!p.running) {
+  if (p.mode === "headless") throw Error("请先在面板切换到有头模式");
+  if (!p.running || p.sleeping) {
     const result = await api(`/api/profiles/${id}/start`, "POST");
     if (result.error) throw Error(result.error);
   }

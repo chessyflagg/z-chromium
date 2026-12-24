@@ -11,8 +11,8 @@ z-chromium 是一个自托管的 Chromium 管理平台。在一台 Linux 主机�
 | 独立实例 | 每个实例使用独立的 Docker 容器、用户数据目录和端口。重启后保留原有地址、浏览器配置和下载文件 |
 | 人工接管 | 通过网页桌面查看和操作页面。自动化客户端断开后，浏览器可继续运行，客户端可重新连接 |
 | 远程授权 | 多个实例共用一个 HTTPS/WSS 网关。按实例和服务签发凭据，限制来源 IP，查看连接数并随时撤销授权 |
-| 集中管理 | 按名称、分组或端口查找实例，批量启停和逐个重启，分别设置代理、CPU 和内存上限 |
-| 运行维护 | 支持异常恢复、按需资源采样、镜像版本锁定、实例克隆与备份恢复 |
+| 集中管理 | 按名称、分组或端口查找实例，分别设置代理、CPU 和内存上限 |
+| 运行维护 | 支持异常恢复、空闲回收、按需资源采样和镜像版本锁定 |
 
 ## 快速部署
 
@@ -27,8 +27,8 @@ z-chromium 是一个自托管的 Chromium 管理平台。在一台 Linux 主机�
 ```sh
 git clone https://github.com/chessyflagg/z-chromium.git
 cd z-chromium
-sudo chown root:root cdp-forward
-sudo chmod 755 cdp-forward
+sudo chown root:root cdp-forward proxy_bridge.py tor/install tor/run
+sudo chmod 755 cdp-forward proxy_bridge.py tor/install tor/run
 sh scripts/configure.sh
 docker compose config --quiet
 docker compose up -d --build
@@ -48,25 +48,15 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:8790:127.0.0.1:8790 user@server
 ```
 
 1. 打开 [管理面板](http://127.0.0.1:8790/)，使用 `.env` 中的管理账号登录。
-2. 选择 **新建实例 → 浏览器**，输入名称，点击 **创建并启动**。首次启动会下载 Chromium 镜像。
-3. 点击 **打开桌面** 完成登录或手动操作。需要自动化时，按下表选择接入方式。
+2. 首次使用空的实例目录时自动创建并启动一个无头主浏览器，首次启动将下载镜像。升级旧安装时，在目标实例菜单选择 **设为主实例**。系统不会自动指定旧实例。
+3. 需要登录时先点 **切换有头模式**，再点 **打开桌面**。切换会重启 Chromium，页面中未提交的数据可能丢失。关闭桌面后再连接 Agent。额外实例通过 **新建实例** 创建，手动启动或由网关按需唤醒。
 
 > [!WARNING]
 > CDP 允许客户端控制浏览器及已登录的页面。面板密码和实例密码不会保护原始 CDP 端口。请将管理面板、Docker socket 和原始 CDP 端口保留在受信任的网络边界内。隔离能够直接访问浏览器容器 `9223` 端口的不可信负载。
 
 ## 连接浏览器
 
-| 客户端位置 | 连接方式 | 客户端填写的地址示例 |
-| --- | --- | --- |
-| 与浏览器同一宿主机 | 点击实例卡片上的 **CDP** 复制地址 | `http://127.0.0.1:23101` |
-| 通过 SSH 访问的电脑 | 单独转发该实例的 CDP 端口 | `http://127.0.0.1:23101` |
-| 可通过私网或 VPN 访问网关的服务 | [启用网关](#远程-cdp-网关)，使用授权请求头或固定链接 | `https://cdp.example.com:9443` 或面板生成的 `wss://` 链接 |
-
-`23101` 仅为示例，请使用实例卡片显示的端口。普通 Docker 容器中的 `127.0.0.1` 指向容器自身。转发面板端口只提供管理访问，使用 SSH 接入 CDP 时还需在客户端执行以下命令。
-
-```sh
-ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:23101:127.0.0.1:23101 user@server
-```
+自动化客户端统一走[远程 CDP 网关](#远程-cdp-网关)。为每个服务签发目标实例的独立授权，原始调试端口保留在宿主机内部。
 
 ### 使用 Playwright
 
@@ -76,11 +66,12 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:23101:127.0.0.1:23101 user@serv
 const { chromium } = require('playwright-core');
 
 async function main() {
-  const endpoint = process.env.CDP_ENDPOINT || 'http://127.0.0.1:23101';
+  const endpoint = process.env.CDP_ENDPOINT;
+  if (!endpoint) throw new Error('Missing CDP_ENDPOINT');
   const authorization = process.env.CDP_AUTHORIZATION;
   const browser = await chromium.connectOverCDP(endpoint, {
     headers: authorization ? { Authorization: authorization } : {},
-    timeout: 30000,
+    timeout: 65000,
   });
   try {
     console.log(browser.version());
@@ -100,7 +91,7 @@ npm install playwright-core
 node connect.cjs
 ```
 
-本机直连或 SSH 转发时，按需设置 `CDP_ENDPOINT`，留空 `CDP_AUTHORIZATION`。使用远程网关时，通过客户端的密钥管理工具注入下节说明的变量。
+请按下节说明通过客户端的密钥管理工具注入连接变量。
 
 ## 远程 CDP 网关
 
@@ -108,7 +99,7 @@ node connect.cjs
 
 ### 配置网关
 
-1. 选择宿主机上可用的具体 IPv4 地址，优先使用私网或 VPN。在防火墙中仅允许可信客户端访问网关端口。
+1. 选择宿主机上可用的具体 IPv4 或 IPv6 地址，优先使用私网或 VPN。在防火墙中仅允许可信客户端访问网关端口。
 2. 将客户端信任的 PEM 证书链和对应私钥分别放到 `data/tls/cdp.crt` 和 `data/tls/cdp.key`。证书需覆盖客户端使用的域名或 IP，私钥只允许管理员和管理进程读取。
 3. 保留 `ENDLESS_PASSWORD`，在 `.env` 中加入以下配置。将示例地址替换为实际值，确保客户端能将域名解析到网关。
 
@@ -122,7 +113,7 @@ Z_CDP_PORT=9443
 
 ### 授权与连接
 
-打开实例卡片的 **远程 CDP**，填写服务名称和网关实际看到的来源 IPv4 或 CIDR，例如 `10.0.0.21` 或 `10.0.0.0/24`，点击 **生成授权**。建议每个服务单独授权。网关使用 TCP 对端地址判断来源，忽略转发头。
+打开实例卡片的 **远程 CDP**，填写服务名称和网关实际看到的来源 IPv4、IPv6 或 CIDR，例如 `10.0.0.21` 或 `10.0.0.0/24`，点击 **生成授权**。建议每个服务单独授权。网关使用 TCP 对端地址判断来源，忽略转发头。
 
 | 接入方式 | `CDP_ENDPOINT` | `CDP_AUTHORIZATION` |
 | --- | --- | --- |
@@ -134,17 +125,53 @@ Z_CDP_PORT=9443
 - 点击 **刷新状态** 查看连接数。**撤销** 会断开该服务的网关连接。更改面板或实例密码不会撤销服务授权。
 - 清空 `Z_CDP_BIND` 并执行 `docker compose up -d` 可关闭网关。已有授权会保留，需要永久停用时请撤销。
 
+### Agent 通过 MCP 接入
+
+在 Agent 主机准备 Node.js 24，将 [server.cjs](mcp/server.cjs) 放到单独目录，在该目录执行 `npm install --no-save playwright-core@1.66.1`。将 MCP 客户端设为通过 stdio 运行 `node /绝对路径/server.cjs`。通过客户端的私密环境变量传入 HTTPS 地址 `CDP_ENDPOINT` 和带 Bearer 前缀的 `CDP_AUTHORIZATION`。为每个 Agent 单独签发主实例授权。当前每个进程绑定一个授权实例。
+
+第一次浏览操作自动连接。可用 `browser_acquire`、`browser_renew`、`browser_release` 主动申请、续租和释放。连续 120 秒没有工具操作时适配器断开。支持打开、切换标签、读取可见文本、点击、输入、等待、执行脚本和截图。状态查询只查看适配器连接，截图仅作为当次结果返回。
+
+同一实例同一时间接受一个服务身份，同一授权最多两条网关连接。其他服务和桌面中继遇到占用时返回 409。新授权默认 30 天，可设 1–365 天。旧授权不自动过期。同一来源一分钟内认证失败 10 次后，该时段剩余请求返回 429。原始回环 CDP 绕过控制权和空闲保护，自动化请使用网关。
+
+### 单端口远程管理和协作
+
+可选的 [TLS 入口](compose.public.yaml) 共用一个 HTTPS/WSS 端口。入口独立运行，管理端和 CDP 监听器仍只绑定回环地址。建议仅对受信来源开放该端口，拒绝对外开放管理端、内部网关及浏览器映射端口。
+
+1. 在 `data/public-tls` 放置与访问域名匹配的 `fullchain.pem`、`key.pem`。仅允许部署用户读取私钥。入口容器需要读取 `edge.py`。
+2. 在私有 `.env` 设置 `Z_PUBLIC_ORIGIN=https://browser.example.org:15342`，替换域名，末尾不加斜线。将 `Z_EDGE_TOKEN` 设置为独立的随机值（至少 32 个字符），管理密码至少 16 个字符。请勿使用示例域名或测试证书提供正式服务。
+3. 运行以下命令。更换证书后用同一组 Compose 文件重启 edge。停机时也需使用两个文件。
+
+```sh
+docker compose -f compose.yaml -f compose.public.yaml config --quiet
+docker compose -f compose.yaml -f compose.public.yaml up -d --build
+```
+
+在 HTTPS 根地址登录。管理员会话有效 30 分钟。同一来源在一分钟内连续失败 5 次后暂时限制登录。入口不转发旧桌面、实例密码和本地 CDP 地址接口。授权来源填写客户端实际来源 IP 或网段。不要在入口前添加改变来源 IP 的代理。
+
+- **协作**。从管理卡片签发 10 分钟的一次性观看或接管链接。浏览器地址片段包含凭据，请仅私下交付。观看传输首个页面的 JPEG，服务端拒绝输入。接管会断开网关连接，可点击、滚动及输入。空闲无头实例会重启为有头，最后一位离开、无控制连接后自动恢复。观看已有 Agent 的任务时保持原模式。重启可能丢失一次性挑战，登录任务宜提前固定有头。
+- **Agent**。将 `CDP_ENDPOINT` 设为同一 HTTPS 根地址。用 `browser_watch_url` 获取只读链接，用 `browser_request_human` 提交 `login`、`verification`、`review` 或 `other`，再用 `browser_human_status` 查询返回的 ID。人工链接只通过已配置的通知发送，管理员可在面板更新链接。完成后重新连接并核对页面，不自动重放提交。
+- **维护授权**。创建授权时单独勾选，仅用于绑定实例。先释放连接再启停，停止后才可修改模式和网络。可查询状态、审计。调用 `browser_preview` 预览 `cleanup`、`delete` 或 `revoke`，核对目标和范围后在 60 秒内用 `browser_confirm` 提交相同操作及一次性确认值。删除限停止的受管额外实例，撤销仅限自身授权。旧凭据不自动获得维护权限。协作和维护工具依赖此入口的 `/api/agent`。
+- **数据**。清理策略默认禁用自动执行。启用后每小时处理已停止的受管实例，默认缓存 7 天、下载 30 天，额外实例停用 7 天后整份删除，整份删除优先。各项可填 0 关闭。主实例永不整份自动删除。文件清理限 `.cache/chromium` 和 `Downloads`，不清理历史、登录数据或扩展。审计保存在 `data/audit.sqlite`，保留约两万条。通知配置保存在 `data/notifications.json`，含敏感字段，限制目录访问。使用 SMTP 隐式 TLS 或 STARTTLS，远程 OneBot 需要 HTTPS。
+
+### 启动页与代理认证
+
+新建实例默认从 `about:blank` 启动，避免初始新标签加载异常阻塞自动化连接。可在编辑配置中指定不含查询、凭据或片段的 HTTP(S) 启动页，清空后恢复浏览器默认行为。既有实例没有启动页设置时保持原状。
+
+先在编辑配置里保存代理地址，停止实例后从菜单进入 **代理认证**。用户名和密码独立保存在该实例目录的 `proxy-private.json`，只读挂载到容器，禁止在不同信任域共享同一个实例。切换地址前需先移除认证。认证时 Chromium 通过容器内部回环 SOCKS5 接口连接上游。HTTP(S) 上游需支持 Basic 和 CONNECT，未加密的 HTTP 和 SOCKS5 仅适用于可信网络。上游拒绝时不会改为直连。启用认证的实例不支持克隆。
+
 ## 日常运维
 
 | 任务 | 操作 |
 | --- | --- |
 | 修改端口 | 停止实例后，在 **编辑配置** 中同时指定不同的桌面和 CDP 端口，范围为 1024–65535。冲突时保留原端口 |
-| 设置代理和资源上限 | 支持不含凭据的 HTTP、HTTPS、SOCKS5 代理。CPU 和内存上限留空或填 0 表示不限。修改后重启实例生效 |
+| 设置代理和资源上限 | 支持 HTTP、HTTPS、SOCKS5 代理。地址和认证分开配置。CPU 和内存上限留空或填 0 表示不限。修改后重启实例生效 |
 | 查看资源和日志 | 点击 **资源采样** 查看占用，可开启前台自动刷新。**运行日志** 显示近期事件，完整管理端日志使用 `docker compose logs manager` 查看 |
-| 备份与恢复 | 停止实例后选择 **备份到本机**，备份位于服务器 `data/backups/`。**备份恢复** 创建新 ID、新端口的已停止实例，原实例保持不变 |
+| 空闲策略 | `Z_IDLE_SLEEP=600` 表示空闲 10 分钟暂停，`Z_IDLE_CLOSE=2400` 表示从上次使用起累计 40 分钟关闭。单位为秒，0 禁用对应阈值。每 10 秒检查一次。`Z_MAX_RUNNING=2` 包含已暂停的实例 |
 | 更新 Chromium | 在 **内核版本** 中检查更新。每日检查默认关闭，只查询镜像清单。升级前先备份，再拉取镜像并逐个重启实例。可锁定本地版本或切回上一镜像 |
 
-备份包含敏感浏览器数据。请限制文件访问并保留离机副本。公共 `Shared` 目录需单独备份。克隆和内置备份不包含网关授权。回退镜像无法撤销浏览器对用户数据的迁移。
+新实例默认 1 核和 1536 MiB。空闲策略只对新建或指定为主实例的浏览器生效。网关或桌面连接存续期间禁止自动回收。暂停仍占内存。授权网关请求可唤醒空闲实例，手动停止后需显式启动。升级前请在旧版停止非浏览器实例。旧备份和 Shared 文件原地保留，后续启动不再挂载共享目录。内置备份已移除，请正常停机后自行做数据目录离线快照并限制访问。回退镜像无法撤销用户数据迁移。
+
+在本机管理面板的 **空闲策略** 中可以更改并发上限和两个时间。保存后立即生效，配置写入 `data/idle-policy.json`，优先于环境变量。降低上限不会中止已有任务。
 
 ### 自动恢复与停机
 

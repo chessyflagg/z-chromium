@@ -1,0 +1,122 @@
+'use strict';
+// Client half of smoke.cjs --public. Trust only the disposable fixture certificate.
+const assert = require('node:assert/strict');
+const { setTimeout: sleep } = require('node:timers/promises');
+const { chromium } = require('playwright-core');
+const { adapter } = require('../mcp/server.cjs');
+const origin = process.env.SMOKE_ORIGIN;
+let stage = 'configuration';
+
+async function run(password) {
+  assert.equal(new URL(origin).protocol, 'https:');
+  assert.ok(process.env.NODE_EXTRA_CA_CERTS && password.length === 48);
+  const request = async (path, {method, body, cookie, auth, status=200, headers={}} = {}) => {
+    const r = await fetch(origin+path, {method:method || (body ? 'POST':'GET'), redirect:'error',
+      signal:AbortSignal.timeout(65000), body:JSON.stringify(body), headers:{'X-EndlessChrome':'1',
+        ...(cookie ? {Cookie:cookie}:{}), ...(auth ? {Authorization:auth}:{}), ...headers}});
+    if (r.status !== status) throw Error(`status ${r.status}, expected ${status}`);
+    if (path === '/login') return r.headers.get('set-cookie').split(';')[0];
+    if (r.headers.get('content-type') === 'image/jpeg') return Buffer.from(await r.arrayBuffer());
+    const text = await r.text();
+    return text && JSON.parse(text);
+  };
+  stage = 'TLS and login';
+  await request('/api/profiles', {status:401});
+  const cookie = await request('/login', {body:{user:'admin',password}});
+  const {profiles,peer,edge,alerts} = await request('/api/profiles', {cookie});
+  assert.ok(edge && peer && profiles.length === 1 && profiles[0].main && profiles[0].name === '主浏览器');
+  const prefix = '/api/profiles/'+profiles[0].id;
+  const admin = (path, body={}, status=200) => request(prefix+path,{cookie,body,status});
+  const issue = (name,source=peer) => admin('/remote/issue',{name,source},201);
+  const assist = (token,op,status=200,extra={}) => request('/api/assist',{body:{token,op,...extra},status});
+  const discover = (auth,status) => request('/json/version',{auth,status});
+  let agent, native;
+  try {
+    stage = 'certificate and delete confirmation';
+    assert.ok(alerts.some(s=>s.includes('TLS') && s.includes('14')));
+    const extra = await request('/api/profiles',{cookie,body:{name:'disposable'},status:201});
+    assert.ok(!extra.main && /^[0-9a-f]{8}$/.test(extra.id));
+    const target = '/api/profiles/'+extra.id;
+    const preview = await request(target,{cookie,method:'DELETE',body:{}});
+    assert.equal(preview.scope.name,'disposable');
+    assert.ok(preview.confirmation);
+    const confirmed = await request(target,{cookie,method:'DELETE',body:{confirmation:preview.confirmation}});
+    assert.ok(confirmed.ok);
+    console.log('PASS certificate expiry alert and two-step profile deletion');
+    stage = 'access controls';
+    await request(prefix+'/cdp',{cookie,status:403});
+    await request('/v/'+profiles[0].id+'/',{cookie,status:404});
+    const denied = await issue('denied','192.0.2.1');
+    await request('/json/version',{auth:'Bearer '+denied.token,status:403,headers:{'X-Forwarded-For':'192.0.2.1'}});
+    const a = await issue('agent'), b = await issue('native');
+    const auth = 'Bearer '+a.token;
+    await request('/api/agent',{body:{op:'profile_status'},auth,status:403});
+    console.log('PASS TLS login, restricted routes, source check and grant scope');
+    stage = 'MCP attachment';
+    agent = adapter(origin, auth);
+    const tool = async (name,args) => JSON.parse((await agent.call('browser_'+name,args)).content[0].text);
+    await tool('acquire');
+    await tool('evaluate',{expression:`document.body.innerHTML='<input><button onclick="this.textContent=1">Go</button>'; document.querySelector('input').focus();true`});
+    await discover('Bearer '+b.token,409);
+    await admin('/stop',{},409);
+    stage = 'watch';
+    const link = (await tool('watch_url')).url.split('#')[1];
+    const view = (await assist(link,'open')).token;
+    await assist(link,'open',403);
+    assert.ok((await assist(view,'frame')).subarray(0,2).equals(Buffer.from('ffd8','hex')));
+    for (const op of ['click','text','scroll','key']) await assist(view,op,403);
+    const body = {confirm:true,token:view};
+    await request('/api/takeover',{body,status:401});
+    await request('/api/takeover',{cookie,body:{token:view},status:400});
+    assert.ok((await tool('status')).connected);
+    console.log('PASS remote MCP, contention, read-only screen and one-use link');
+    stage = 'takeover';
+    const human = (await request('/api/takeover',{cookie,body})).token;
+    await assist(view,'frame',403);
+    await discover(auth,409);
+    for (let i=0; i<40 && (await tool('status')).connected; i++) await sleep(100);
+    assert.ok(!(await tool('status')).connected);
+    await assist(human,'text',200,{text:'verified'});
+    await assist(human,'finish');
+    await assist(human,'text',403,{text:'reject'});
+    assert.equal(await tool('evaluate',{expression:`document.querySelector('input').value`}), 'verified');
+    await tool('release');
+    console.log('PASS administrator takeover, interruption, input, handback and reconnect');
+    stage = 'WSS and rotation';
+    native = await chromium.connectOverCDP(origin,{headers:{Authorization:'Bearer '+b.token},noDefaults:true,timeout:30000});
+    assert.equal(await native.contexts()[0].pages()[0].locator('input').inputValue({timeout:5000}),'verified');
+    const next = await admin('/remote/'+b.id+'/rotate',{},201);
+    for (let i=0; i<40 && native.isConnected(); i++) await sleep(100);
+    assert.ok(!native.isConnected());
+    await discover('Bearer '+b.token,403);
+    native = await chromium.connectOverCDP(next.url,{noDefaults:true,timeout:30000});
+    await admin('/remote/'+next.id+'/revoke');
+    for (let i=0; i<40 && native.isConnected(); i++) await sleep(100);
+    assert.ok(!native.isConnected());
+    await discover('Bearer '+next.token,403);
+    native = await chromium.connectOverCDP(origin,{headers:{Authorization:auth},noDefaults:true,timeout:30000});
+    await request('/api/gateway',{cookie,body:{enabled:false}});
+    for (let i=0; i<40 && native.isConnected(); i++) await sleep(100);
+    assert.ok(!native.isConnected());
+    await discover(auth,503);
+    await request('/api/agent',{body:{op:'watch_url'},auth,status:503});
+    await request('/api/gateway',{cookie,body:{enabled:true}});
+    await discover(auth,200);
+    console.log('PASS gateway suspension and recovery');
+    const events = JSON.stringify(await request('/api/events',{cookie}));
+    for (const secret of [password,a.token,b.token,next.token,view,human,link]) assert.ok(!events.includes(secret));
+    console.log('PASS native Playwright WSS, rotation, fixed URL, active revocation and audit redaction');
+  } finally {
+    if (native?.isConnected()) await native.close();
+    if (agent) await agent.release();
+    await request(prefix,{cookie,method:'PATCH',body:{name:'fixture-complete'}});
+    await request('/logout',{cookie,body:{}});
+    await request('/api/profiles',{cookie,status:401});
+  }
+  console.log('PASS logout');
+}
+run(require('node:fs').readFileSync(0,'utf8').trim()).catch(err => {
+  const detail = /^status \d+, expected \d+$/.test(err.message) ? err.message : (err.cause?.code || err.name);
+  console.error('Failed at',stage,detail);
+  process.exitCode = 1;
+});

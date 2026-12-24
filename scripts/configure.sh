@@ -14,10 +14,13 @@ if [ ! -d data ]; then
     if [ "$(id -u)" = 0 ]; then chown "$uid:$gid" data; fi
 fi
 if [ "$(id -u)" = 0 ]; then
-    chown root:root cdp-forward
-    chmod 755 cdp-forward
-elif [ "$(stat -c %u cdp-forward)" != 0 ] || [ ! -x cdp-forward ]; then
-    echo "Run sudo chown root:root cdp-forward && sudo chmod 755 cdp-forward and retry."
+    chown root:root cdp-forward proxy_bridge.py tor/install tor/run
+    chmod 755 cdp-forward proxy_bridge.py tor/install tor/run
+elif [ "$(stat -c %u cdp-forward)" != 0 ] || [ ! -x cdp-forward ] ||
+     [ "$(stat -c %u proxy_bridge.py)" != 0 ] || [ ! -x proxy_bridge.py ] ||
+     [ "$(stat -c %u tor/install)" != 0 ] || [ ! -x tor/install ] ||
+     [ "$(stat -c %u tor/run)" != 0 ] || [ ! -x tor/run ]; then
+    echo "Run sudo chown root:root cdp-forward proxy_bridge.py tor/install tor/run && sudo chmod 755 cdp-forward proxy_bridge.py tor/install tor/run and retry."
     exit 1
 fi
 password=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
