@@ -122,8 +122,8 @@ On the profile card, open **远程 CDP**. Enter a service name and the source IP
 
 - Custom HTTPS clients must send `Authorization` on both `GET /json/version` and the WebSocket handshake. Rediscover the browser address on reconnect. URL-only clients can use the stable WSS link.
 - Credentials appear only once. The stable link contains the token. Keep it out of shell history, request logs and error reports.
-- Click **刷新状态** (Refresh) for connection counts. **撤销** (Revoke) disconnects that service's gateway sessions. Changing a dashboard or profile password leaves service grants active.
-- To disable the gateway, clear `Z_CDP_BIND` and run `docker compose up -d`. Existing grants persist until revoked.
+- Click **刷新状态** (Refresh) for connection counts. **轮换** (Rotate) preserves scope and expiry while invalidating the old token, connections and related assistance links. **撤销** (Revoke) ends the grant. Changing a dashboard or profile password leaves service grants active.
+- **暂停网关** (Pause) disconnects machine clients and cancels agent-initiated assistance. The listener and admin access stay available. Valid grants work again after resuming. With the base Compose file alone, clear `Z_CDP_BIND` and run `docker compose up -d` to disable the gateway. With the single-port configuration, stop `edge` to close public access.
 
 ### Optional single HTTPS and WSS port
 
@@ -136,17 +136,17 @@ docker compose -f compose.yaml -f compose.public.yaml up -d --build
 
 Use both files for shutdown and for restarting edge after replacing certificates. Restrict the public port to trusted clients. Keep the manager, internal gateway and individual browser ports on loopback. The edge has no Docker socket. Connect directly to preserve the source IP used by grants. Sign in at the HTTPS root. Admin sessions last 30 minutes. Five failed logins per source in a minute trigger a temporary limit.
 
-Watch and takeover links expire in ten minutes and are exchanged once. Keep the URL fragment private. Watching returns JPEG frames of the first tab. Takeover disconnects gateway clients and allows input. An idle headless profile temporarily restarts headed until all viewers and controllers leave. Watching an active agent preserves the current mode. Use a fixed headed profile for one-time login challenges that may be lost on restart.
+Watch and takeover links expire in ten minutes and are exchanged once. Keep the URL fragment private. Watch mode returns JPEG frames and rejects input. Administrator-confirmed takeover invalidates the watch ticket. Each frame and input targets the first page returned by CDP, which may differ from the agent’s selected tab. Keep one tab open for sensitive tasks and check the page before entering text. Takeover disconnects gateway clients and allows input. An idle headless profile temporarily restarts headed until all viewers and controllers leave. Watching an active agent preserves the current mode. Use a fixed headed profile for one-time login challenges that may be lost on restart.
 
 Use the same HTTPS origin for MCP assistance and maintenance. Call `browser_request_human` with reason `login`, `verification`, `review` or `other`, then poll `browser_human_status` with the returned ID. The administrator can replace the link or receive it via OneBot or SMTP. Review the page before resuming. Treat `browser_watch_url` results as secrets.
 
 Maintenance is an explicit per-grant option. Release control before stopping a profile, then change mode or network. Use `browser_preview` with `cleanup`, `delete` or `revoke`. Check the scope, then use `browser_confirm` with the same action and single-use confirmation within 60 seconds. Deletion applies only to stopped managed extra profiles. Revocation targets the current grant.
 
-Automatic hourly cleanup is off by default. Once enabled it covers stopped managed profiles. Cache and download cutoffs default to 7 and 30 days. Deleting an entire extra profile after 7 inactive days takes priority. Set individual periods to zero to disable them. Automatic profile deletion excludes the main profile. File cleanup skips history, login data and extensions. Protect the private notification settings and audit database under `data/`.
+Automatic hourly cleanup is off by default. Once enabled it covers stopped managed profiles. Cache and download cutoffs default to 7 and 30 days. Deleting an entire extra profile after 7 inactive days takes priority. Set individual periods to zero to disable them. Automatic profile deletion excludes the main profile. File cleanup skips history, login data and extensions. Protect the private notification settings and audit database under `data/`. Use implicit TLS or STARTTLS for SMTP and HTTPS for remote OneBot. Reenter the relevant secret when changing the notification service or SMTP account. Notifications omit page paths and query strings. Limit recipients because takeover links grant browser control.
 
 New profiles launch with `about:blank` to avoid stalled new tabs. Clear the startup URL to use Chromium defaults. Existing profiles retain their settings.
 
-Save a proxy address without credentials. Stop the profile and choose **代理认证** to configure credentials. Clear credentials before changing the address. The browser container receives a read-only mount of the private `proxy-private.json` file. Protect it like the profile. The loopback bridge supports username/password SOCKS5 and HTTP(S) Basic with CONNECT. Use plain HTTP or SOCKS5 only on trusted networks. If the upstream refuses a connection, the bridge closes it. Cloning a profile with proxy credentials is disabled.
+Save a proxy address without credentials. Stop the profile and choose **代理认证** to configure credentials. Clear credentials before changing the address. The browser container receives a read-only mount of the private `proxy-private.json` file. Protect it like the profile. The loopback bridge supports username/password SOCKS5 and HTTP(S) Basic with CONNECT. Use plain HTTP or SOCKS5 only on trusted networks. If the upstream refuses a connection, the bridge closes it. Cloning a profile with proxy credentials is disabled. Choose either Tor or a proxy. Starting a Tor-enabled profile may require access to the package repository.
 
 ### Agent access over MCP
 
@@ -161,20 +161,26 @@ A profile accepts one service identity at a time, with up to two gateway connect
 | Task | Instructions |
 | --- | --- |
 | Change ports | Stop the profile and open **编辑配置**. Choose distinct desktop and CDP ports in the range 1024–65535. Conflicts leave the original ports unchanged |
-| Set a proxy or resource limits | HTTP, HTTPS and SOCKS5 proxies without credentials are supported. Blank or zero CPU and memory limits mean unlimited. Restart the profile to apply changes |
-| Monitor activity | Click **资源采样** for a snapshot or enable foreground refresh. **运行日志** shows recent events. Use `docker compose logs manager` for manager logs |
+| Set a proxy or resource limits | Configure HTTP, HTTPS or SOCKS5 addresses separately from credentials. Blank or zero CPU and memory limits mean unlimited. Restart the profile to apply changes |
+| Monitor activity | Click **资源采样** for a snapshot or enable foreground refresh. **审计日志** filters the latest 200 matching events by profile, actor and start time. Use `docker compose logs manager` for manager logs |
 | Idle policy | `Z_IDLE_SLEEP=600` pauses after 10 minutes. `Z_IDLE_CLOSE=2400` closes 40 minutes after last use. Values are in seconds, zero disables that threshold. Checks run every 10 seconds. `Z_MAX_RUNNING=2` includes paused containers |
 | Update Chromium | Open **内核版本** to check for updates. Optional daily checks read the registry manifest only and are off by default. Back up profiles, pull the image, then restart profiles one at a time. Pin a local version or switch back to the previous image as needed |
 
-New profiles default to 1 CPU and 1536 MiB. Idle policies apply to new and designated main profiles. Active gateway or desktop connections prevent idle shutdown. Pausing keeps memory allocated. Authenticated gateway requests can wake idle profiles. After manual stop, start explicitly. Stop any non-browser workloads with the previous release before upgrading. Existing backups and Shared files stay on disk. Shared is no longer mounted. Take private offline snapshots of the data directory after clean shutdown. Rolling back an image cannot reverse browser data migrations.
+New profiles default to 1 CPU and 1536 MiB. Idle policies apply to new and designated main profiles. Active gateway or desktop connections prevent idle shutdown. Pausing keeps memory allocated. Authenticated gateway requests can wake idle profiles. After manual stop, start explicitly. Stop all profiles with the previous release before upgrading. Allow an available Docker subnet for each profile’s dedicated bridge after restart. Existing backups and Shared files stay on disk. Shared is no longer mounted. Take private offline snapshots of the data directory after clean shutdown. Rolling back an image cannot reverse browser data migrations.
 
 Use **空闲策略** on the local dashboard to adjust capacity and idle thresholds. Saved settings apply immediately and persist in `data/idle-policy.json`, overriding the environment. Lowering the limit leaves existing tasks running.
+
+The dashboard reports CDP and recovery errors, less than 1 GiB of free data storage, at least 10 machine authentication failures in the past minute, and expired certificates or those expiring within 14 days. Resource samples show current usage. Paused profiles can still hold memory.
+
+### Delete API change
+
+Both `DELETE /api/profiles/<id>` requests require administrator access and `X-EndlessChrome: 1`. First send `{}`. HTTP 200 returns a preview only. Check the profile, files and grants in `scope`, then send the returned `confirmation` field as JSON to the same endpoint within 60 seconds. Only `{"ok":true}` indicates deletion. The confirmation is single-use. Preview again after any intervening use or scope change. Main and busy profiles return 409.
 
 ### Recovery and shutdown
 
 The manager attempts to recover previously running profiles unless you stopped them manually. Health checks run every 60 seconds by default. Set `Z_WATCH_INTERVAL=0` for startup recovery only or `Z_RESTORE=0` to disable both mechanisms. Run `docker compose up -d` after editing `.env`.
 
-For planned downtime, select **停止** (Stop) on the dashboard. Stopping a browser container directly can trigger recovery. Compose manages only the manager service, so `docker compose down` alone leaves browser containers running. To stop all profiles, clear recovery markers and shut down the manager, run these commands in order.
+For planned downtime, select **停止** (Stop) on the dashboard. Stopping a browser container directly can trigger recovery. The manager creates browser containers independently, so `docker compose down` alone leaves browser containers running. To stop all profiles, clear recovery markers and shut down the manager, run these commands in order.
 
 ```sh
 docker compose exec manager python3 /app/endlesschrome.py --stop-all

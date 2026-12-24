@@ -2,12 +2,12 @@
 
 ## v0.4 开发阶段 · 2026-12-24
 
-- 工作区基线为 `c77f2c2`，v0.4 改动尚未提交或部署。产品已收敛为 Chromium-only。旧系统、APK、内置备份、共享挂载、外观编辑和面板克隆入口已移除，旧数据保留，克隆 API 仅作迁移兼容。
+- v0.4 开发提交 `cee14e6` 已从 `c77f2c2` 推进到 `main`，尚未部署到生产。产品已收敛为 Chromium-only。旧系统、APK、内置备份、共享挂载、外观编辑和面板克隆入口已移除，旧数据保留，克隆 API 仅作迁移兼容。
 - 已实现默认无头主实例、额外实例按需唤醒、固定端口、1 核/1536 MiB 默认限制、并发容量、空闲暂停和关闭、故障恢复、独立 Docker bridge、MCP stdio、HTTPS/WSS 单端口、来源校验、授权轮换和撤销。
 - 已实现只读观看、管理员接管、交还、一次性协作链接、代理认证、可选 Tor、通知脱敏、SQLite 审计、文件清理预览、受管额外实例自动清理、删除二次确认、网关暂停恢复及磁盘/CDP/认证失败/TLS 临期告警。
-- 新增回归保护。维护预览绑定使用代数，实例重新使用后旧确认失效。修改 SMTP 或 OneBot 服务地址、端口、TLS 或账号时必须重新填写对应凭据，避免把旧密钥送往新服务。
-- 验证证据见 [CDP-SERVICE-RESULTS.md](CDP-SERVICE-RESULTS.md)。Windows 和 隔离 Linux 主机 各通过 63 项 Python 单测、MCP stdio/loopback、Compose 解析与脚本检查。真实 Docker 双实例冒烟和两台主机跨机 HTTPS/WSS 也通过。跨机测试结束后 `15342` 无监听、专用网络为空，剩余容器是服务器原有容器。
-- 尚未完成生产发布。第三方 OneBot、SMTP、Tor 节点、长期稳定性、恢复演练、多节点调度和 mclaw 兼容仍未实测。Simular Box 之前唤醒返回 403，无法确认其最终休眠状态。
+- 新增回归保护。实例重新使用后，删除和清理预览的旧确认值失效。修改 SMTP 或 OneBot 服务地址、端口、TLS 或账号时必须重新填写对应凭据，避免把旧密钥送往新服务。
+- Windows 本机和 [GitHub Actions 的 Ubuntu 作业](https://github.com/chessyflagg/z-chromium/actions/runs/51489426520) 各通过 63 项 Python 单测。该自动作业还验证了两套 Compose 配置、镜像构建和容器内自检。MCP、真实 Docker 双实例和跨机 HTTPS/WSS 为开发阶段单独执行的测试，详见[验证摘要](CDP-SERVICE-RESULTS.md)和[验收清单](CDP-SERVICE-ACCEPTANCE.md)。
+- MCP 采用客户端 stdio 适配器，一个进程使用一个实例的授权。不同 Agent 需分别授权。协作使用当前发现的首个页面，多标签交接仍需验证。优先补齐交接、恢复演练和长时间运行测试。第三方通知、Tor 出站、正式域名证书、私网两机和 mclaw 尚待验证。
 
 ## 方案整理时的基线（历史）
 
